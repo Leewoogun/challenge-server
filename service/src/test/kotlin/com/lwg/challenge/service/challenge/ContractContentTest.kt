@@ -21,13 +21,16 @@ class ContractContentTest {
         challenger: String = "도윤",
         opponent: String = "수아",
         opponentMission: String? = null,
+        challengeDate: LocalDate = date,
+        oathDate: LocalDate = date,
     ) = ContractContent.render(
         challengerNickname = challenger,
         challengerMission = "운동 1시간",
         opponentNickname = opponent,
         opponentMission = opponentMission,
         betContent = "커피 사기",
-        challengeDate = date,
+        challengeDate = challengeDate,
+        oathDate = oathDate,
     )
 
     // ─── 1. 조사 ─────────────────────────────────────────────────
@@ -131,14 +134,47 @@ class ContractContentTest {
     }
 
     @Test
-    fun `맹세 날짜와 마감 날짜가 같은 날이다`() {
-        // 계약서 안에서 두 날짜가 갈리면 "어? 내일 마감이었나?" 가 된다.
-        val content = render()
-        assertEquals(
-            2,
-            Regex("2026년 7월 28일").findAll(content).count(),
-            "머리말 날짜와 마감 날짜가 같아야 한다:\n$content",
+    fun `오늘 마감이면 출력이 머리말 분리 이전과 바이트 단위로 같다`() {
+        // challenge-deadline-date 에서 머리말을 서명일로 분리했다. 오늘 마감(= 기존 사용 패턴)은
+        // 한 글자도 바뀌면 안 된다 — 이 리터럴은 분리 이전 구현(HEAD 1f439d1)의 출력이다.
+        val expected = "영혼의 맹세\n" +
+            "\n" +
+            "2026년 7월 28일, 도윤과 수아는\n" +
+            "아래의 약속을 걸고 맹세한다.\n" +
+            "\n" +
+            "· 도윤의 미션: 운동 1시간\n" +
+            "· 수아의 미션: (수락 시 기재)\n" +
+            "· 내기: 커피 사기\n" +
+            "· 마감: 2026년 7월 28일 24:00\n" +
+            "\n" +
+            "서명한 맹세는 무를 수 없다."
+        assertEquals(expected, render(challengeDate = date, oathDate = date))
+    }
+
+    @Test
+    fun `먼 날짜 마감이면 머리말은 서명한 날, 마감 줄은 마감 날짜다`() {
+        // 🔴 머리말에 challengeDate 를 쓰면 11/16 에 서명한 계약서가 "2027년 2월 16일, … 맹세한다" 로
+        //    박제된다(2026-11-16 실기동 실측). 서명하지 않은 날짜에 맹세했다고 적는 사실 오류다.
+        val content = render(challengeDate = LocalDate.of(2027, 2, 16), oathDate = LocalDate.of(2026, 11, 16))
+
+        assertTrue(content.contains("2026년 11월 16일, 도윤과 수아는\n"), content)
+        assertTrue(content.contains("· 마감: 2027년 2월 16일 24:00"), content)
+        assertEquals(1, Regex("2027년 2월 16일").findAll(content).count(), "마감 날짜가 머리말에도 적혔다:\n$content")
+    }
+
+    @Test
+    fun `3개월 뒤 날짜도 그 날짜의 24시로 적는다 (challenge-deadline-date)`() {
+        val content = ContractContent.render(
+            challengerNickname = "도윤",
+            challengerMission = "책 한 권 읽기",
+            opponentNickname = "수아",
+            opponentMission = null,
+            betContent = "커피 사기",
+            challengeDate = LocalDate.of(2027, 2, 28),
+            oathDate = LocalDate.of(2026, 11, 30),
         )
+        assertTrue(content.contains("· 마감: 2027년 2월 28일 24:00"), content)
+        assertFalse(content.contains("3월 1일"), "마감이 다음 날짜로 적혔다:\n$content")
     }
 
     // ─── 톤 (의도적으로 유지) ────────────────────────────────────

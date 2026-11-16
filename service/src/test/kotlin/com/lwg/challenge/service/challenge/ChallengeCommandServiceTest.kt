@@ -1,6 +1,5 @@
 package com.lwg.challenge.service.challenge
 
-import com.lwg.challenge.core.challenge.DeadlineType
 import com.lwg.challenge.core.challenge.KstDeadlineCalculator
 import com.lwg.challenge.domain.challenge.Challenge
 import com.lwg.challenge.domain.challenge.ChallengeRepository
@@ -55,6 +54,10 @@ class ChallengeCommandServiceTest {
     private companion object {
         /** 유효한 최소 서명 — 획 1개, 점 2개. */
         const val VALID_SIGNATURE = """{"v":1,"g":1000,"s":[[100,200,110,210]]}"""
+
+        /** [fixedNow] 기준 KST 오늘 / 내일 — 구 `TODAY`/`TOMORROW` 를 날짜 입력으로 이관한 것. */
+        const val TODAY = "2026-07-28"
+        const val TOMORROW = "2026-07-29"
     }
 
     // KST 2026-07-28 14:00. ADR-0010 이후 clock 자체가 KST 라 벽시계 = 저장값이다.
@@ -114,7 +117,7 @@ class ChallengeCommandServiceTest {
     fun `create - KST 자정 환산이 반영되고 PENDING + opponentMission null 로 생성된다`() {
         seedUsersAndFriendship()
 
-        val created = service().createSigned(me, friend, "운동 1시간", "커피 사기", DeadlineType.TODAY)
+        val created = service().createSigned(me, friend, "운동 1시간", "커피 사기", TODAY)
 
         assertEquals(ChallengeStatus.PENDING, created.status)
         assertNull(created.opponentMission, "생성 직후 opponentMission 은 null 이어야 한다")
@@ -127,10 +130,10 @@ class ChallengeCommandServiceTest {
     }
 
     @Test
-    fun `create - TOMORROW 는 challengeDate 가 내일이다`() {
+    fun `create - 내일 날짜를 고르면 challengeDate 가 내일이다`() {
         seedUsersAndFriendship()
 
-        val created = service().createSigned(me, friend, "운동", "커피", DeadlineType.TOMORROW)
+        val created = service().createSigned(me, friend, "운동", "커피", TOMORROW)
 
         assertEquals(LocalDate.of(2026, 7, 29), created.challengeDate)
         assertEquals(LocalDateTime.of(2026, 7, 30, 0, 0), created.deadline)
@@ -140,7 +143,7 @@ class ChallengeCommandServiceTest {
     fun `create - 미션과 내기는 trim 되어 저장된다`() {
         seedUsersAndFriendship()
 
-        val created = service().createSigned(me, friend, "  운동 1시간  ", "\t커피 사기\n", DeadlineType.TODAY)
+        val created = service().createSigned(me, friend, "  운동 1시간  ", "\t커피 사기\n", TODAY)
 
         assertEquals("운동 1시간", created.challengerMission)
         assertEquals("커피 사기", created.betContent)
@@ -153,7 +156,7 @@ class ChallengeCommandServiceTest {
         seedUsersAndFriendship()
 
         val e = assertThrows<BusinessException> {
-            service().createSigned(me, me, "운동", "커피", DeadlineType.TODAY)
+            service().createSigned(me, me, "운동", "커피", TODAY)
         }
         assertEquals(ResponseCode.SNACKBAR_ERROR, e.code)
         assertEquals(ChallengeCommandService.MSG_SELF_CHALLENGE, e.message)
@@ -164,7 +167,7 @@ class ChallengeCommandServiceTest {
         seedUsersAndFriendship()
 
         val e = assertThrows<BusinessException> {
-            service().createSigned(me, stranger, "운동", "커피", DeadlineType.TODAY)
+            service().createSigned(me, stranger, "운동", "커피", TODAY)
         }
         assertEquals(ResponseCode.SNACKBAR_ERROR, e.code)
         assertEquals(ChallengeCommandService.MSG_NOT_FRIEND, e.message)
@@ -186,7 +189,7 @@ class ChallengeCommandServiceTest {
         )
 
         val e = assertThrows<BusinessException> {
-            service().createSigned(me, friend, "운동", "커피", DeadlineType.TODAY)
+            service().createSigned(me, friend, "운동", "커피", TODAY)
         }
         assertEquals(ChallengeCommandService.MSG_NOT_FRIEND, e.message)
     }
@@ -196,7 +199,7 @@ class ChallengeCommandServiceTest {
         seedUsersAndFriendship()
 
         val e = assertThrows<BusinessException> {
-            service().createSigned(me, 999L, "운동", "커피", DeadlineType.TODAY)
+            service().createSigned(me, 999L, "운동", "커피", TODAY)
         }
         assertEquals(ChallengeCommandService.MSG_OPPONENT_NOT_FOUND, e.message)
     }
@@ -207,7 +210,7 @@ class ChallengeCommandServiceTest {
         users.put(user(friend, "민수", UserStatus.DELETED))
 
         val e = assertThrows<BusinessException> {
-            service().createSigned(me, friend, "운동", "커피", DeadlineType.TODAY)
+            service().createSigned(me, friend, "운동", "커피", TODAY)
         }
         assertEquals(ChallengeCommandService.MSG_OPPONENT_NOT_FOUND, e.message)
     }
@@ -217,7 +220,7 @@ class ChallengeCommandServiceTest {
         seedUsersAndFriendship()
 
         val e = assertThrows<BusinessException> {
-            service().createSigned(me, friend, "   ", "커피", DeadlineType.TODAY)
+            service().createSigned(me, friend, "   ", "커피", TODAY)
         }
         assertEquals(ChallengeCommandService.MSG_MISSION_LENGTH, e.message)
     }
@@ -226,12 +229,12 @@ class ChallengeCommandServiceTest {
     fun `create - 미션 100자는 통과하고 101자는 거부된다`() {
         seedUsersAndFriendship()
 
-        val ok = service().createSigned(me, friend, "가".repeat(100), "커피", DeadlineType.TODAY)
+        val ok = service().createSigned(me, friend, "가".repeat(100), "커피", TODAY)
         assertEquals(100, ok.challengerMission.length)
 
         challenges.clear()
         val e = assertThrows<BusinessException> {
-            service().createSigned(me, friend, "가".repeat(101), "커피", DeadlineType.TODAY)
+            service().createSigned(me, friend, "가".repeat(101), "커피", TODAY)
         }
         assertEquals(ChallengeCommandService.MSG_MISSION_LENGTH, e.message)
     }
@@ -241,7 +244,7 @@ class ChallengeCommandServiceTest {
         seedUsersAndFriendship()
 
         val e = assertThrows<BusinessException> {
-            service().createSigned(me, friend, "운동", "", DeadlineType.TODAY)
+            service().createSigned(me, friend, "운동", "", TODAY)
         }
         assertEquals(ChallengeCommandService.MSG_BET_LENGTH, e.message)
     }
@@ -250,7 +253,7 @@ class ChallengeCommandServiceTest {
     fun `create - trim 후 길이를 재므로 공백 패딩된 100자는 통과한다`() {
         seedUsersAndFriendship()
 
-        val created = service().createSigned(me, friend, "  " + "가".repeat(100) + "  ", "커피", DeadlineType.TODAY)
+        val created = service().createSigned(me, friend, "  " + "가".repeat(100) + "  ", "커피", TODAY)
 
         assertEquals(100, created.challengerMission.length)
     }
@@ -260,10 +263,10 @@ class ChallengeCommandServiceTest {
     @Test
     fun `create - 내가 건 PENDING 이 있으면 중복이다`() {
         seedUsersAndFriendship()
-        service().createSigned(me, friend, "운동", "커피", DeadlineType.TODAY)
+        service().createSigned(me, friend, "운동", "커피", TODAY)
 
         val e = assertThrows<BusinessException> {
-            service().createSigned(me, friend, "독서", "밥 사기", DeadlineType.TODAY)
+            service().createSigned(me, friend, "독서", "밥 사기", TODAY)
         }
         assertEquals(ChallengeCommandService.MSG_DUPLICATE_OWN, e.message)
     }
@@ -272,10 +275,10 @@ class ChallengeCommandServiceTest {
     fun `create - 상대가 나에게 건 PENDING 도 중복이고 문구가 다르다`() {
         seedUsersAndFriendship()
         // 상대가 나에게 먼저 걸었다.
-        service().createSigned(friend, me, "운동", "커피", DeadlineType.TODAY)
+        service().createSigned(friend, me, "운동", "커피", TODAY)
 
         val e = assertThrows<BusinessException> {
-            service().createSigned(me, friend, "독서", "밥 사기", DeadlineType.TODAY)
+            service().createSigned(me, friend, "독서", "밥 사기", TODAY)
         }
         // "진행 중" 이라고 하면 홈에서 아무것도 안 보여 혼란스럽다 → 받은 도전장으로 안내.
         assertEquals(ChallengeCommandService.MSG_DUPLICATE_REVERSE, e.message)
@@ -295,7 +298,7 @@ class ChallengeCommandServiceTest {
         )
 
         val e = assertThrows<BusinessException> {
-            service().createSigned(me, friend, "독서", "밥 사기", DeadlineType.TODAY)
+            service().createSigned(me, friend, "독서", "밥 사기", TODAY)
         }
         // IN_PROGRESS 는 역방향이어도 PENDING 이 아니므로 "받은 도전장" 안내가 아니다.
         assertEquals(ChallengeCommandService.MSG_DUPLICATE_OWN, e.message)
@@ -314,7 +317,7 @@ class ChallengeCommandServiceTest {
             ),
         )
 
-        val created = service().createSigned(me, friend, "독서", "밥 사기", DeadlineType.TODAY)
+        val created = service().createSigned(me, friend, "독서", "밥 사기", TODAY)
 
         assertEquals(ChallengeStatus.PENDING, created.status)
     }
@@ -322,9 +325,9 @@ class ChallengeCommandServiceTest {
     @Test
     fun `create - 날짜가 다르면 중복이 아니다 - 같은 친구에게 오늘과 내일 둘 다 가능`() {
         seedUsersAndFriendship()
-        service().createSigned(me, friend, "운동", "커피", DeadlineType.TODAY)
+        service().createSigned(me, friend, "운동", "커피", TODAY)
 
-        val tomorrow = service().createSigned(me, friend, "독서", "밥 사기", DeadlineType.TOMORROW)
+        val tomorrow = service().createSigned(me, friend, "독서", "밥 사기", TOMORROW)
 
         assertEquals(LocalDate.of(2026, 7, 29), tomorrow.challengeDate)
         assertEquals(2, challenges.all().size)
@@ -343,12 +346,106 @@ class ChallengeCommandServiceTest {
                 acceptedAt = LocalDateTime.of(2026, 7, 1, 0, 0),
             ),
         )
-        service().createSigned(me, friend, "운동", "커피", DeadlineType.TODAY)
+        service().createSigned(me, friend, "운동", "커피", TODAY)
 
-        val second = service().createSigned(me, friend2, "독서", "밥 사기", DeadlineType.TODAY)
+        val second = service().createSigned(me, friend2, "독서", "밥 사기", TODAY)
 
         assertEquals(ChallengeStatus.PENDING, second.status)
         assertEquals(2, challenges.all().size)
+    }
+
+    @Test
+    fun `create - 중복 문구는 날짜 중립이다`() {
+        // 먼 날짜로도 중복이 나므로 "오늘은" 으로 시작하면 거짓말이 된다 (challenge-deadline-date 계약 §1).
+        assertEquals("이 날짜에 이 친구와 이미 챌린지가 있어요", ChallengeCommandService.MSG_DUPLICATE_OWN)
+    }
+
+    @Test
+    fun `create - 3개월 뒤 같은 날짜로 두 번 걸면 중복이고, 하루라도 다르면 생성된다`() {
+        seedUsersAndFriendship()
+        service().createSigned(me, friend, "운동", "커피", "2026-10-28")
+
+        val e = assertThrows<BusinessException> {
+            service().createSigned(me, friend, "독서", "밥 사기", "2026-10-28")
+        }
+        assertEquals("이 날짜에 이 친구와 이미 챌린지가 있어요", e.message)
+
+        val other = service().createSigned(me, friend, "독서", "밥 사기", "2026-10-27")
+        assertEquals(LocalDate.of(2026, 10, 27), other.challengeDate)
+        assertEquals(2, challenges.all().size)
+    }
+
+    // ─── create: 마감 날짜 (challenge-deadline-date) ──────────────
+
+    @Test
+    fun `create - 3개월 뒤 날짜로 생성하면 그 날짜와 익일 자정이 저장된다`() {
+        seedUsersAndFriendship()
+
+        val created = service().createSigned(me, friend, "책 한 권", "커피", "2026-10-28")
+
+        assertEquals(LocalDate.of(2026, 10, 28), created.challengeDate)
+        assertEquals(LocalDateTime.of(2026, 10, 29, 0, 0), created.deadline)
+        // createdAt 은 범위 판정에 쓴 바로 그 now 다 — 숨은 now() 가 끼면 자정 경계에서 갈린다.
+        assertEquals(LocalDateTime.of(2026, 7, 28, 14, 0), created.createdAt)
+    }
+
+    @Test
+    fun `create - 범위 경계 4건 - 오늘과 plusMonths(3) 은 허용, 어제와 그 다음날은 거부`() {
+        seedUsersAndFriendship()
+
+        assertEquals(LocalDate.of(2026, 7, 28), service().createSigned(me, friend, "a", "b", "2026-07-28").challengeDate)
+        assertEquals(LocalDate.of(2026, 10, 28), service().createSigned(me, friend, "a", "b", "2026-10-28").challengeDate)
+
+        for (outside in listOf("2026-07-27", "2026-10-29")) {
+            val e = assertThrows<BusinessException>("거부돼야 함: $outside") {
+                service().createSigned(me, friend, "a", "b", outside)
+            }
+            assertEquals(ResponseCode.SNACKBAR_ERROR, e.code)
+            assertEquals("오늘부터 3개월 안의 날짜를 골라주세요", e.message)
+        }
+        assertEquals(2, challenges.all().size)
+    }
+
+    @Test
+    fun `create - 11월 30일이면 2월 28일은 허용, 3월 1일은 거부 (말일 clamp, 평년)`() {
+        seedUsersAndFriendship()
+        val nov30 = Clock.fixed(Instant.parse("2026-11-30T01:00:00Z"), KstTime.ZONE) // KST 11-30 10:00
+
+        val ok = service(nov30).createSigned(me, friend, "a", "b", "2027-02-28")
+        assertEquals(LocalDate.of(2027, 2, 28), ok.challengeDate)
+
+        val e = assertThrows<BusinessException> {
+            service(nov30).createSigned(me, friend, "a", "b", "2027-03-01")
+        }
+        assertEquals(ChallengeCommandService.MSG_DATE_OUT_OF_RANGE, e.message)
+    }
+
+    @Test
+    fun `create - 형식 오류와 없는 날짜는 범위 밖과 같은 700 문구로 거부된다`() {
+        seedUsersAndFriendship()
+
+        // "2026-02-30" 은 과거라 SMART 파싱(→ 02-28)으로 회귀해도 범위 판정에 걸려 이 단언을 통과한다.
+        // 그래서 범위 안 달의 없는 날짜 "2026-09-31" 을 함께 본다 — SMART 라면 09-30 으로 생성돼 깨진다.
+        for (raw in listOf("2026/07/28", "2026-07-28 00:00:00", "2026-07-28T00:00:00", "2026-02-30", "2026-09-31", "", "오늘")) {
+            val e = assertThrows<BusinessException>("거부돼야 함: '$raw'") {
+                service().createSigned(me, friend, "a", "b", raw)
+            }
+            assertEquals(ResponseCode.SNACKBAR_ERROR, e.code, "raw='$raw'")
+            assertEquals(ChallengeCommandService.MSG_DATE_OUT_OF_RANGE, e.message, "raw='$raw'")
+        }
+        assertTrue(challenges.all().isEmpty(), "거부된 요청이 저장됐다: ${challenges.all()}")
+    }
+
+    @Test
+    fun `create - 23시59분에 고른 오늘이 자정 이후 도착하면 거부된다 (조용히 내일로 바꾸지 않는다)`() {
+        seedUsersAndFriendship()
+        val afterMidnight = Clock.fixed(Instant.parse("2026-07-28T15:00:00Z"), KstTime.ZONE) // KST 07-29 00:00
+
+        val e = assertThrows<BusinessException> {
+            service(afterMidnight).createSigned(me, friend, "a", "b", TODAY)
+        }
+        assertEquals(ChallengeCommandService.MSG_DATE_OUT_OF_RANGE, e.message)
+        assertTrue(challenges.all().isEmpty())
     }
 
     // ─── accept ──────────────────────────────────────────────────
@@ -356,7 +453,7 @@ class ChallengeCommandServiceTest {
     @Test
     fun `accept - IN_PROGRESS 로 전이되고 opponentMission 이 채워진다`() {
         seedUsersAndFriendship()
-        val created = service().createSigned(friend, me, "운동 1시간", "커피 사기", DeadlineType.TODAY)
+        val created = service().createSigned(friend, me, "운동 1시간", "커피 사기", TODAY)
         val id = created.id!!
 
         val accepted = service().acceptSigned(me, id, "  책 30페이지  ")
@@ -369,7 +466,7 @@ class ChallengeCommandServiceTest {
     @Test
     fun `accept - verifications PENDING row 가 양측 2건 생성된다`() {
         seedUsersAndFriendship()
-        val id = service().createSigned(friend, me, "운동", "커피", DeadlineType.TODAY).id!!
+        val id = service().createSigned(friend, me, "운동", "커피", TODAY).id!!
 
         service().acceptSigned(me, id, "책 30페이지")
 
@@ -383,7 +480,7 @@ class ChallengeCommandServiceTest {
     @Test
     fun `accept - 당사자가 아니면 거부된다`() {
         seedUsersAndFriendship()
-        val id = service().createSigned(friend, me, "운동", "커피", DeadlineType.TODAY).id!!
+        val id = service().createSigned(friend, me, "운동", "커피", TODAY).id!!
 
         val e = assertThrows<BusinessException> { service().acceptSigned(stranger, id, "책") }
 
@@ -394,7 +491,7 @@ class ChallengeCommandServiceTest {
     @Test
     fun `accept - 챌린저 본인은 자기 도전장을 수락할 수 없다`() {
         seedUsersAndFriendship()
-        val id = service().createSigned(friend, me, "운동", "커피", DeadlineType.TODAY).id!!
+        val id = service().createSigned(friend, me, "운동", "커피", TODAY).id!!
 
         val e = assertThrows<BusinessException> { service().acceptSigned(friend, id, "책") }
 
@@ -404,7 +501,7 @@ class ChallengeCommandServiceTest {
     @Test
     fun `accept - 이미 수락된 챌린지는 705 로 거부된다`() {
         seedUsersAndFriendship()
-        val id = service().createSigned(friend, me, "운동", "커피", DeadlineType.TODAY).id!!
+        val id = service().createSigned(friend, me, "운동", "커피", TODAY).id!!
         service().acceptSigned(me, id, "책 30페이지")
 
         val e = assertThrows<BusinessException> { service().acceptSigned(me, id, "다시") }
@@ -426,7 +523,7 @@ class ChallengeCommandServiceTest {
     @Test
     fun `accept - 마감이 지나면 705 로 거부된다`() {
         seedUsersAndFriendship()
-        val id = service().createSigned(friend, me, "운동", "커피", DeadlineType.TODAY).id!!
+        val id = service().createSigned(friend, me, "운동", "커피", TODAY).id!!
 
         // 마감(KST 07-29 00:00) 1초 후로 시계를 옮긴다. 07-28T15:00:01Z == KST 07-29 00:00:01
         val later = Clock.fixed(Instant.parse("2026-07-28T15:00:01Z"), KstTime.ZONE)
@@ -439,7 +536,7 @@ class ChallengeCommandServiceTest {
     @Test
     fun `accept - 마감 정각은 아직 수락할 수 있다`() {
         seedUsersAndFriendship()
-        val id = service().createSigned(friend, me, "운동", "커피", DeadlineType.TODAY).id!!
+        val id = service().createSigned(friend, me, "운동", "커피", TODAY).id!!
 
         val atDeadline = Clock.fixed(Instant.parse("2026-07-28T15:00:00Z"), KstTime.ZONE) // KST 07-29 00:00 정각
         val accepted = service(atDeadline).acceptSigned(me, id, "책")
@@ -450,7 +547,7 @@ class ChallengeCommandServiceTest {
     @Test
     fun `accept - 권한 검사가 상태 검사보다 먼저다 - 남의 챌린지 상태를 흘리지 않는다`() {
         seedUsersAndFriendship()
-        val id = service().createSigned(friend, me, "운동", "커피", DeadlineType.TODAY).id!!
+        val id = service().createSigned(friend, me, "운동", "커피", TODAY).id!!
         service().acceptSigned(me, id, "책 30페이지") // 이미 IN_PROGRESS
 
         val e = assertThrows<BusinessException> { service().acceptSigned(stranger, id, "책") }
@@ -462,7 +559,7 @@ class ChallengeCommandServiceTest {
     @Test
     fun `accept - 미션이 공백뿐이면 거부된다`() {
         seedUsersAndFriendship()
-        val id = service().createSigned(friend, me, "운동", "커피", DeadlineType.TODAY).id!!
+        val id = service().createSigned(friend, me, "운동", "커피", TODAY).id!!
 
         val e = assertThrows<BusinessException> { service().acceptSigned(me, id, "  ") }
 
@@ -474,7 +571,7 @@ class ChallengeCommandServiceTest {
     @Test
     fun `reject - REJECTED 로 전이되고 row 는 남는다`() {
         seedUsersAndFriendship()
-        val id = service().createSigned(friend, me, "운동", "커피", DeadlineType.TODAY).id!!
+        val id = service().createSigned(friend, me, "운동", "커피", TODAY).id!!
 
         val rejected = service().reject(me, id)
 
@@ -485,10 +582,10 @@ class ChallengeCommandServiceTest {
     @Test
     fun `reject - 거절 후에는 같은 날 다시 도전할 수 있다`() {
         seedUsersAndFriendship()
-        val id = service().createSigned(friend, me, "운동", "커피", DeadlineType.TODAY).id!!
+        val id = service().createSigned(friend, me, "운동", "커피", TODAY).id!!
         service().reject(me, id)
 
-        val retry = service().createSigned(me, friend, "독서", "밥 사기", DeadlineType.TODAY)
+        val retry = service().createSigned(me, friend, "독서", "밥 사기", TODAY)
 
         assertEquals(ChallengeStatus.PENDING, retry.status)
     }
@@ -496,7 +593,7 @@ class ChallengeCommandServiceTest {
     @Test
     fun `reject - 당사자가 아니면 거부된다`() {
         seedUsersAndFriendship()
-        val id = service().createSigned(friend, me, "운동", "커피", DeadlineType.TODAY).id!!
+        val id = service().createSigned(friend, me, "운동", "커피", TODAY).id!!
 
         val e = assertThrows<BusinessException> { service().reject(stranger, id) }
 
@@ -506,7 +603,7 @@ class ChallengeCommandServiceTest {
     @Test
     fun `reject - 이미 처리된 챌린지는 705 로 거부된다`() {
         seedUsersAndFriendship()
-        val id = service().createSigned(friend, me, "운동", "커피", DeadlineType.TODAY).id!!
+        val id = service().createSigned(friend, me, "운동", "커피", TODAY).id!!
         service().reject(me, id)
 
         val e = assertThrows<BusinessException> { service().reject(me, id) }
@@ -520,7 +617,7 @@ class ChallengeCommandServiceTest {
     @Test
     fun `cancel - 챌린저가 취소하면 물리 삭제된다`() {
         seedUsersAndFriendship()
-        val id = service().createSigned(me, friend, "운동", "커피", DeadlineType.TODAY).id!!
+        val id = service().createSigned(me, friend, "운동", "커피", TODAY).id!!
 
         service().cancel(me, id)
 
@@ -530,10 +627,10 @@ class ChallengeCommandServiceTest {
     @Test
     fun `cancel - 취소 후 같은 날 다시 걸 수 있다`() {
         seedUsersAndFriendship()
-        val id = service().createSigned(me, friend, "운동", "커피", DeadlineType.TODAY).id!!
+        val id = service().createSigned(me, friend, "운동", "커피", TODAY).id!!
         service().cancel(me, id)
 
-        val again = service().createSigned(me, friend, "독서", "밥 사기", DeadlineType.TODAY)
+        val again = service().createSigned(me, friend, "독서", "밥 사기", TODAY)
 
         assertEquals(ChallengeStatus.PENDING, again.status)
     }
@@ -541,7 +638,7 @@ class ChallengeCommandServiceTest {
     @Test
     fun `cancel - 챌린저가 아니면 거부된다`() {
         seedUsersAndFriendship()
-        val id = service().createSigned(me, friend, "운동", "커피", DeadlineType.TODAY).id!!
+        val id = service().createSigned(me, friend, "운동", "커피", TODAY).id!!
 
         // 받는 쪽(friend)이 취소를 시도.
         val e = assertThrows<BusinessException> { service().cancel(friend, id) }
@@ -554,7 +651,7 @@ class ChallengeCommandServiceTest {
     @Test
     fun `cancel - 이미 수락된 챌린지는 취소할 수 없다`() {
         seedUsersAndFriendship()
-        val id = service().createSigned(me, friend, "운동", "커피", DeadlineType.TODAY).id!!
+        val id = service().createSigned(me, friend, "운동", "커피", TODAY).id!!
         service().acceptSigned(friend, id, "책 30페이지")
 
         val e = assertThrows<BusinessException> { service().cancel(me, id) }
@@ -566,7 +663,7 @@ class ChallengeCommandServiceTest {
     @Test
     fun `cancel - 마감이 지나도 내 도전장은 치울 수 있다`() {
         seedUsersAndFriendship()
-        val id = service().createSigned(me, friend, "운동", "커피", DeadlineType.TODAY).id!!
+        val id = service().createSigned(me, friend, "운동", "커피", TODAY).id!!
 
         val later = Clock.fixed(Instant.parse("2026-07-29T00:00:00Z"), KstTime.ZONE)
         service(later).cancel(me, id)
@@ -579,7 +676,7 @@ class ChallengeCommandServiceTest {
     @Test
     fun `listReceived - 마감 미경과 PENDING 만 반환한다`() {
         seedUsersAndFriendship()
-        service().createSigned(friend, me, "운동", "커피", DeadlineType.TODAY)
+        service().createSigned(friend, me, "운동", "커피", TODAY)
 
         assertEquals(1, service().listReceived(me).size)
 
@@ -592,7 +689,7 @@ class ChallengeCommandServiceTest {
     @Test
     fun `listReceived - 내가 보낸 것은 포함되지 않는다`() {
         seedUsersAndFriendship()
-        service().createSigned(me, friend, "운동", "커피", DeadlineType.TODAY)
+        service().createSigned(me, friend, "운동", "커피", TODAY)
 
         assertEquals(0, service().listReceived(me).size)
         assertEquals(1, service().listReceived(friend).size)
@@ -605,7 +702,7 @@ class ChallengeCommandServiceTest {
     fun `생성하면 계약서가 함께 만들어지고 챌린저 서명만 채워진다`() {
         seedUsersAndFriendship()
 
-        val created = service().createSigned(me, friend, "운동", "커피", DeadlineType.TODAY)
+        val created = service().createSigned(me, friend, "운동", "커피", TODAY)
 
         val contract = contracts.findByChallengeId(created.id!!)!!
         assertEquals(VALID_SIGNATURE, contract.challengerSignatureData)
@@ -619,7 +716,7 @@ class ChallengeCommandServiceTest {
     @Test
     fun `수락하면 상대 서명이 채워지고 isFinalized 가 true 가 된다`() {
         seedUsersAndFriendship()
-        val id = service().createSigned(friend, me, "운동", "커피", DeadlineType.TODAY).id!!
+        val id = service().createSigned(friend, me, "운동", "커피", TODAY).id!!
         val opponentSig = """{"v":1,"g":1000,"s":[[1,2,3,4],[5,6,7,8]]}"""
 
         val accepted = service().acceptSigned(me, id, "책 30페이지", opponentSig)
@@ -637,7 +734,7 @@ class ChallengeCommandServiceTest {
     @Test
     fun `수락 전 본문에는 상대 미션이 자리표시로 남는다`() {
         seedUsersAndFriendship()
-        val id = service().createSigned(friend, me, "운동", "커피", DeadlineType.TODAY).id!!
+        val id = service().createSigned(friend, me, "운동", "커피", TODAY).id!!
 
         val content = contracts.findByChallengeId(id)!!.content
         assertTrue(
@@ -649,7 +746,7 @@ class ChallengeCommandServiceTest {
     @Test
     fun `완결 시 본문이 실제 상대 미션으로 재렌더된다`() {
         seedUsersAndFriendship()
-        val id = service().createSigned(friend, me, "운동", "커피", DeadlineType.TODAY).id!!
+        val id = service().createSigned(friend, me, "운동", "커피", TODAY).id!!
 
         service().acceptSigned(me, id, "책 30페이지")
 
@@ -664,9 +761,29 @@ class ChallengeCommandServiceTest {
     }
 
     @Test
+    fun `먼 날짜 챌린지의 계약서 머리말은 서명한 날이고, 다른 날 수락해도 바뀌지 않는다`() {
+        // challenge-deadline-date — 머리말이 challengeDate 면 서명하지 않은 날짜가 박제된다.
+        seedUsersAndFriendship()
+        val id = service().createSigned(friend, me, "책 한 권", "커피", "2026-10-28").id!!
+
+        val pending = contracts.findByChallengeId(id)!!.content
+        assertTrue(pending.contains("2026년 7월 28일, 민수와 나는\n"), pending)
+        assertTrue(pending.contains("· 마감: 2026년 10월 28일 24:00"), pending)
+
+        // 이틀 뒤 수락 — 재렌더의 머리말은 수락일(7/30)이 아니라 생성일(7/28)이어야 한다.
+        val twoDaysLater = Clock.fixed(Instant.parse("2026-07-30T05:00:00Z"), KstTime.ZONE)
+        service(twoDaysLater).acceptSigned(me, id, "운동")
+
+        val finalized = contracts.findByChallengeId(id)!!.content
+        assertTrue(finalized.contains("2026년 7월 28일, 민수와 나는\n"), finalized)
+        assertFalse(finalized.contains("7월 30일"), "수락일이 머리말에 들어갔다:\n$finalized")
+        assertTrue(finalized.contains("· 마감: 2026년 10월 28일 24:00"), finalized)
+    }
+
+    @Test
     fun `완결된 뒤에는 본문이 더 이상 바뀌지 않는다`() {
         seedUsersAndFriendship()
-        val id = service().createSigned(friend, me, "운동", "커피", DeadlineType.TODAY).id!!
+        val id = service().createSigned(friend, me, "운동", "커피", TODAY).id!!
         service().acceptSigned(me, id, "책 30페이지")
         val finalized = contracts.findByChallengeId(id)!!.content
 
@@ -685,7 +802,7 @@ class ChallengeCommandServiceTest {
         seedUsersAndFriendship()
         val sig = """{"v":1,"g":1000,"s":[[0,0,1000,1000],[500,500]]}"""
 
-        val created = service().createSigned(me, friend, "운동", "커피", DeadlineType.TODAY, sig)
+        val created = service().createSigned(me, friend, "운동", "커피", TODAY, sig)
 
         assertEquals(sig, contracts.findByChallengeId(created.id!!)!!.challengerSignatureData)
     }
@@ -696,7 +813,7 @@ class ChallengeCommandServiceTest {
 
         for (empty in listOf("""{"v":1,"g":1000,"s":[]}""", """{"v":1,"g":1000,"s":[[]]}""")) {
             val e = assertThrows<BusinessException> {
-                service().createSigned(me, friend, "운동", "커피", DeadlineType.TODAY, empty)
+                service().createSigned(me, friend, "운동", "커피", TODAY, empty)
             }
             assertEquals(ResponseCode.SNACKBAR_ERROR, e.code)
             assertEquals("서명을 해주세요", e.message)
@@ -710,7 +827,7 @@ class ChallengeCommandServiceTest {
 
         // 최소 점 개수를 서버가 발명하지 않는다 — 짧게 서명하는 사람을 오거부하게 된다.
         val created = service().createSigned(
-            me, friend, "운동", "커피", DeadlineType.TODAY, """{"v":1,"g":1000,"s":[[500,500]]}""",
+            me, friend, "운동", "커피", TODAY, """{"v":1,"g":1000,"s":[[500,500]]}""",
         )
 
         assertEquals(ChallengeStatus.PENDING, created.status)
@@ -719,7 +836,7 @@ class ChallengeCommandServiceTest {
     @Test
     fun `취소하면 계약서도 함께 사라진다`() {
         seedUsersAndFriendship()
-        val id = service().createSigned(me, friend, "운동", "커피", DeadlineType.TODAY).id!!
+        val id = service().createSigned(me, friend, "운동", "커피", TODAY).id!!
         assertNotNull(contracts.findByChallengeId(id))
 
         service().cancel(me, id)
@@ -732,7 +849,7 @@ class ChallengeCommandServiceTest {
     @Test
     fun `거절해도 계약서는 보존된다`() {
         seedUsersAndFriendship()
-        val id = service().createSigned(friend, me, "운동", "커피", DeadlineType.TODAY).id!!
+        val id = service().createSigned(friend, me, "운동", "커피", TODAY).id!!
 
         service().reject(me, id)
 
@@ -750,7 +867,7 @@ class ChallengeCommandServiceTest {
     fun `신청하면 상대에게 CHALLENGE_REQUEST 이벤트가 발행된다`() {
         seedUsersAndFriendship()
 
-        val created = service().createSigned(me, friend, "운동", "커피", DeadlineType.TODAY)
+        val created = service().createSigned(me, friend, "운동", "커피", TODAY)
 
         val event = events.challengeEvents().single()
         assertEquals(NotificationType.CHALLENGE_REQUEST, event.type)
@@ -763,7 +880,7 @@ class ChallengeCommandServiceTest {
     fun `수락하면 신청자에게 CHALLENGE_ACCEPTED 이벤트가 발행된다`() {
         seedUsersAndFriendship()
         // friend 가 me 에게 신청 → me 가 수락한다.
-        val id = service().createSigned(friend, me, "운동", "커피", DeadlineType.TODAY).id!!
+        val id = service().createSigned(friend, me, "운동", "커피", TODAY).id!!
         events.clear()
 
         service().acceptSigned(me, id, "책 30페이지")
@@ -779,7 +896,7 @@ class ChallengeCommandServiceTest {
     @Test
     fun `거절하면 신청자에게 CHALLENGE_REJECTED 이벤트가 발행된다`() {
         seedUsersAndFriendship()
-        val id = service().createSigned(friend, me, "운동", "커피", DeadlineType.TODAY).id!!
+        val id = service().createSigned(friend, me, "운동", "커피", TODAY).id!!
         events.clear()
 
         service().reject(me, id)
@@ -803,7 +920,7 @@ class ChallengeCommandServiceTest {
 
         assertThrows<BusinessException> {
             // 친구가 아닌 상대 → SnackbarException
-            service().createSigned(me, stranger, "운동", "커피", DeadlineType.TODAY)
+            service().createSigned(me, stranger, "운동", "커피", TODAY)
         }
 
         assertTrue(events.challengeEvents().isEmpty(), "실패한 신청에 알림이 발행됐다: ${events.challengeEvents()}")
@@ -812,7 +929,7 @@ class ChallengeCommandServiceTest {
     @Test
     fun `취소는 알림을 발행하지 않는다`() {
         seedUsersAndFriendship()
-        val id = service().createSigned(me, friend, "운동", "커피", DeadlineType.TODAY).id!!
+        val id = service().createSigned(me, friend, "운동", "커피", TODAY).id!!
         events.clear()
 
         service().cancel(me, id)
@@ -824,7 +941,7 @@ class ChallengeCommandServiceTest {
     @Test
     fun `이미 맹세를 마친 계약에는 재서명할 수 없다`() {
         seedUsersAndFriendship()
-        val id = service().createSigned(friend, me, "운동", "커피", DeadlineType.TODAY).id!!
+        val id = service().createSigned(friend, me, "운동", "커피", TODAY).id!!
         service().acceptSigned(me, id, "책 30페이지")
 
         val e = assertThrows<BusinessException> { service().acceptSigned(me, id, "다시") }
@@ -840,9 +957,9 @@ class ChallengeCommandServiceTest {
     // 서명 자체의 검증은 아래 "영혼의 맹세" 섹션과 SignatureValidatorTest 가 따로 다룬다.
 
     private fun ChallengeCommandService.createSigned(
-        me: Long, opponentId: Long, myMission: String, betContent: String, deadlineType: DeadlineType,
+        me: Long, opponentId: Long, myMission: String, betContent: String, challengeDate: String,
         signature: String = VALID_SIGNATURE,
-    ) = create(me, opponentId, myMission, betContent, deadlineType, signature)
+    ) = create(me, opponentId, myMission, betContent, challengeDate, signature)
 
     private fun ChallengeCommandService.acceptSigned(
         me: Long, challengeId: Long, myMission: String, signature: String = VALID_SIGNATURE,

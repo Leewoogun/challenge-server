@@ -40,6 +40,8 @@ object ContractContent {
     /**
      * @param opponentMission 상대 미션. **null 이면 아직 수락 전**이라 [PENDING_MISSION] 이 들어간다.
      * @param challengeDate 챌린지 날짜. 마감은 이 날짜의 `24:00` 으로 적는다(아래 "마감 표기" 참조).
+     * @param oathDate 머리말의 맹세 날짜 = **챌린저가 서명한 날**(`challenges.created_at` 의 날짜).
+     *   수락 시 재렌더에도 같은 값을 넘긴다 — 아래 "머리말 날짜" 참조.
      */
     fun render(
         challengerNickname: String,
@@ -48,15 +50,17 @@ object ContractContent {
         opponentMission: String?,
         betContent: String,
         challengeDate: LocalDate,
+        oathDate: LocalDate,
     ): String {
         val challengerSubject = challengerNickname + wa(challengerNickname)
         val opponentSubject = opponentNickname + neun(opponentNickname)
         val date = challengeDate.format(DATE)
+        val signedDate = oathDate.format(DATE)
 
         return """
             영혼의 맹세
 
-            $date, $challengerSubject $opponentSubject
+            $signedDate, $challengerSubject $opponentSubject
             아래의 약속을 걸고 맹세한다.
 
             · ${challengerNickname}의 미션: $challengerMission
@@ -83,6 +87,19 @@ object ContractContent {
     // **값이 아니라 표기만 바뀐다**: deadline 은 항상 `challengeDate + 1일 00:00`
     // (KstDeadlineCalculator.endOfDay) 이므로 `challengeDate 24:00` 과 정확히 같은 순간이다.
     // 그래서 render 가 deadline 을 인자로 받을 필요도 없어졌다.
+
+    // ─── 머리말 날짜 ─────────────────────────────────────────────
+    //
+    // 🔴 머리말은 **서명한 날**이지 마감 날짜가 아니다 (challenge-deadline-date, 2026-11-16 pm-lead 승인).
+    //
+    // 마감이 오늘/내일 2지선다이던 때는 challengeDate ≈ 서명일이라 머리말에 challengeDate 를 썼고
+    // "맹세 날짜 = 마감 날짜" 가 테스트로 고정돼 있었다. 마감을 3개월 뒤까지 고르게 되자
+    // 11/16 에 서명한 계약서가 "2027년 2월 16일, … 맹세한다" 로 **박제됐다**(실기동 실측) —
+    // 서명하지 않은 날짜에 맹세했다고 적는 사실 오류이고, 박제라 소급 수정도 안 된다.
+    //
+    // 오늘 마감이면 oathDate == challengeDate 라 출력이 이전과 바이트 단위로 같다.
+    // 수락 시 재렌더도 **수락일이 아니라 생성일**을 쓴다 — 머리말은 맹세가 시작된 날이고,
+    // 두 번 렌더하는 사이 날짜가 바뀌면 같은 계약서의 머리말이 렌더마다 달라진다.
 
     // ─── 조사 ────────────────────────────────────────────────────
     //

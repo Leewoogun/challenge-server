@@ -157,7 +157,7 @@ class ChallengeCreateIntegrationTest {
     fun `신청하면 PENDING 이고 opponent_mission 은 NULL 이다 (V5 nullable 검증)`() {
         val (me, friend) = twoFriends()
 
-        val result = createChallenge(me.id!!, friend.id!!, "운동 1시간", "커피 사기", "TODAY")
+        val result = createChallenge(me.id!!, friend.id!!, "운동 1시간", "커피 사기", today())
             .andExpect(status().isOk)
             .andExpect(jsonPath("$.error").value(false))
             .andExpect(jsonPath("$.data.status").value("PENDING"))
@@ -185,10 +185,10 @@ class ChallengeCreateIntegrationTest {
     }
 
     @Test
-    fun `TOMORROW 로 신청하면 challenge_date 가 내일이다`() {
+    fun `내일 날짜로 신청하면 challenge_date 가 내일이다`() {
         val (me, friend) = twoFriends()
 
-        createChallenge(me.id!!, friend.id!!, "운동", "커피", "TOMORROW")
+        createChallenge(me.id!!, friend.id!!, "운동", "커피", tomorrow())
             .andExpect(status().isOk)
 
         val row = challengeJpaRepository.findAll().single()
@@ -202,7 +202,7 @@ class ChallengeCreateIntegrationTest {
         val me = newUser(1L, "나")
         val stranger = newUser(2L, "남남") // friendship row 없음
 
-        createChallenge(me.id!!, stranger.id!!, "운동", "커피", "TODAY")
+        createChallenge(me.id!!, stranger.id!!, "운동", "커피", today())
             .andExpect(status().isOk)
             .andExpect(jsonPath("$.error").value(true))
             .andExpect(jsonPath("$.code").value(ResponseCode.SNACKBAR_ERROR))
@@ -215,7 +215,7 @@ class ChallengeCreateIntegrationTest {
     fun `본인에게는 신청할 수 없다`() {
         val me = newUser(1L, "나")
 
-        createChallenge(me.id!!, me.id!!, "운동", "커피", "TODAY")
+        createChallenge(me.id!!, me.id!!, "운동", "커피", today())
             .andExpect(status().isOk)
             .andExpect(jsonPath("$.code").value(ResponseCode.SNACKBAR_ERROR))
             .andExpect(jsonPath("$.message").value("자기 자신에게는 챌린지를 걸 수 없어요"))
@@ -229,9 +229,9 @@ class ChallengeCreateIntegrationTest {
         userJpaRepository.save(friend.apply { profileImageUrl = "https://cdn/u/2.jpg" })
 
         // friend → me (받은 것)
-        createChallenge(friend.id!!, me.id!!, "운동 1시간", "커피 사기", "TODAY").andExpect(status().isOk)
+        createChallenge(friend.id!!, me.id!!, "운동 1시간", "커피 사기", today()).andExpect(status().isOk)
         // me → friend (보낸 것, 날짜가 겹치지 않게 내일로)
-        createChallenge(me.id!!, friend.id!!, "독서", "밥 사기", "TOMORROW").andExpect(status().isOk)
+        createChallenge(me.id!!, friend.id!!, "독서", "밥 사기", tomorrow()).andExpect(status().isOk)
 
         mockMvc.perform(
             MockMvcRequestBuilders.get("/api/v1/challenges/received")
@@ -287,7 +287,7 @@ class ChallengeCreateIntegrationTest {
     @Test
     fun `수락하면 IN_PROGRESS + verifications 2건이 같은 트랜잭션에서 생성된다`() {
         val (me, friend) = twoFriends()
-        val challengeId = createAndExtractId(friend.id!!, me.id!!, "운동 1시간", "커피 사기", "TODAY")
+        val challengeId = createAndExtractId(friend.id!!, me.id!!, "운동 1시간", "커피 사기", today())
 
         mockMvc.perform(
             MockMvcRequestBuilders.post("/api/v1/challenges/$challengeId/accept")
@@ -313,7 +313,7 @@ class ChallengeCreateIntegrationTest {
     @Test
     fun `수락 직후 곧바로 조회하면 active 에 잡히고 received 에서는 사라진다 (read-after-write)`() {
         val (me, friend) = twoFriends()
-        val challengeId = createAndExtractId(friend.id!!, me.id!!, "운동 1시간", "커피 사기", "TODAY")
+        val challengeId = createAndExtractId(friend.id!!, me.id!!, "운동 1시간", "커피 사기", today())
         val token = accessTokenFor(me.id!!)
 
         mockMvc.perform(
@@ -347,7 +347,7 @@ class ChallengeCreateIntegrationTest {
     @Test
     fun `이미 수락된 챌린지를 다시 수락하면 705 로 거부된다`() {
         val (me, friend) = twoFriends()
-        val challengeId = createAndExtractId(friend.id!!, me.id!!, "운동", "커피", "TODAY")
+        val challengeId = createAndExtractId(friend.id!!, me.id!!, "운동", "커피", today())
         accept(me.id!!, challengeId, "책").andExpect(status().isOk)
 
         accept(me.id!!, challengeId, "다시")
@@ -364,7 +364,7 @@ class ChallengeCreateIntegrationTest {
     fun `당사자가 아닌 사용자는 수락할 수 없다`() {
         val (me, friend) = twoFriends()
         val stranger = newUser(3L, "남남")
-        val challengeId = createAndExtractId(friend.id!!, me.id!!, "운동", "커피", "TODAY")
+        val challengeId = createAndExtractId(friend.id!!, me.id!!, "운동", "커피", today())
 
         accept(stranger.id!!, challengeId, "책")
             .andExpect(status().isOk)
@@ -398,7 +398,7 @@ class ChallengeCreateIntegrationTest {
     @Test
     fun `거절하면 REJECTED 로 남고 목록에서 사라지며 같은 날 재도전할 수 있다`() {
         val (me, friend) = twoFriends()
-        val challengeId = createAndExtractId(friend.id!!, me.id!!, "운동", "커피", "TODAY")
+        val challengeId = createAndExtractId(friend.id!!, me.id!!, "운동", "커피", today())
 
         mockMvc.perform(
             MockMvcRequestBuilders.post("/api/v1/challenges/$challengeId/reject")
@@ -416,7 +416,7 @@ class ChallengeCreateIntegrationTest {
         ).andExpect(jsonPath("$.data.challenges.length()").value(0))
 
         // REJECTED 는 중복 검사 대상이 아니므로 같은 날 다시 걸 수 있다.
-        createChallenge(me.id!!, friend.id!!, "독서", "밥 사기", "TODAY")
+        createChallenge(me.id!!, friend.id!!, "독서", "밥 사기", today())
             .andExpect(status().isOk)
             .andExpect(jsonPath("$.error").value(false))
     }
@@ -426,7 +426,7 @@ class ChallengeCreateIntegrationTest {
     @Test
     fun `챌린저가 취소하면 물리 삭제된다`() {
         val (me, friend) = twoFriends()
-        val challengeId = createAndExtractId(me.id!!, friend.id!!, "운동", "커피", "TODAY")
+        val challengeId = createAndExtractId(me.id!!, friend.id!!, "운동", "커피", today())
 
         mockMvc.perform(
             MockMvcRequestBuilders.delete("/api/v1/challenges/$challengeId")
@@ -442,7 +442,7 @@ class ChallengeCreateIntegrationTest {
     @Test
     fun `받은 사람은 취소할 수 없다`() {
         val (me, friend) = twoFriends()
-        val challengeId = createAndExtractId(me.id!!, friend.id!!, "운동", "커피", "TODAY")
+        val challengeId = createAndExtractId(me.id!!, friend.id!!, "운동", "커피", today())
 
         mockMvc.perform(
             MockMvcRequestBuilders.delete("/api/v1/challenges/$challengeId")
@@ -460,12 +460,12 @@ class ChallengeCreateIntegrationTest {
     @Test
     fun `같은 날 내가 이미 건 챌린지가 있으면 중복이다`() {
         val (me, friend) = twoFriends()
-        createChallenge(me.id!!, friend.id!!, "운동", "커피", "TODAY").andExpect(status().isOk)
+        createChallenge(me.id!!, friend.id!!, "운동", "커피", today()).andExpect(status().isOk)
 
-        createChallenge(me.id!!, friend.id!!, "독서", "밥 사기", "TODAY")
+        createChallenge(me.id!!, friend.id!!, "독서", "밥 사기", today())
             .andExpect(status().isOk)
             .andExpect(jsonPath("$.error").value(true))
-            .andExpect(jsonPath("$.message").value("오늘은 이 친구와 이미 챌린지가 있어요"))
+            .andExpect(jsonPath("$.message").value("이 날짜에 이 친구와 이미 챌린지가 있어요"))
 
         assertEquals(1, challengeJpaRepository.findAll().size)
     }
@@ -473,9 +473,9 @@ class ChallengeCreateIntegrationTest {
     @Test
     fun `상대가 나에게 건 PENDING 도 중복이고 받은 도전장으로 안내한다`() {
         val (me, friend) = twoFriends()
-        createChallenge(friend.id!!, me.id!!, "운동", "커피", "TODAY").andExpect(status().isOk)
+        createChallenge(friend.id!!, me.id!!, "운동", "커피", today()).andExpect(status().isOk)
 
-        createChallenge(me.id!!, friend.id!!, "독서", "밥 사기", "TODAY")
+        createChallenge(me.id!!, friend.id!!, "독서", "밥 사기", today())
             .andExpect(status().isOk)
             .andExpect(jsonPath("$.error").value(true))
             .andExpect(jsonPath("$.message").value("이 친구가 이미 도전장을 보냈어요. 받은 도전장을 확인해보세요"))
@@ -486,13 +486,68 @@ class ChallengeCreateIntegrationTest {
     @Test
     fun `날짜가 다르면 같은 친구에게도 걸 수 있다`() {
         val (me, friend) = twoFriends()
-        createChallenge(me.id!!, friend.id!!, "운동", "커피", "TODAY").andExpect(status().isOk)
+        createChallenge(me.id!!, friend.id!!, "운동", "커피", today()).andExpect(status().isOk)
 
-        createChallenge(me.id!!, friend.id!!, "독서", "밥 사기", "TOMORROW")
+        createChallenge(me.id!!, friend.id!!, "독서", "밥 사기", tomorrow())
             .andExpect(status().isOk)
             .andExpect(jsonPath("$.error").value(false))
 
         assertEquals(2, challengeJpaRepository.findAll().size)
+    }
+
+    // ─── 6-1. 마감 날짜 (challenge-deadline-date) ─────────────────
+
+    @Test
+    fun `3개월 뒤 날짜로 신청 - 저장, 받은 도전장 노출, 수락까지 왕복한다`() {
+        val (me, friend) = twoFriends()
+        val upper = KstTime.today().plusMonths(KstDeadlineCalculator.MAX_MONTHS_AHEAD)
+
+        createChallenge(me.id!!, friend.id!!, "책 한 권", "커피", upper.toString())
+            .andExpect(status().isOk)
+            .andExpect(jsonPath("$.error").value(false))
+            .andExpect(jsonPath("$.data.challengeDate").value(upper.toString()))
+            .andExpect(jsonPath("$.data.deadline").value("${upper.plusDays(1)} 00:00:00"))
+
+        val row = challengeJpaRepository.findAll().single()
+        assertEquals(upper, row.challengeDate)
+        assertEquals(upper.plusDays(1).atStartOfDay(), row.deadline)
+
+        // 마감이 먼 PENDING 도 받은 도전장에 그대로 보인다 (D3 — 수락 기한 없음).
+        mockMvc.perform(
+            MockMvcRequestBuilders.get("/api/v1/challenges/received")
+                .header("Authorization", "Bearer ${accessTokenFor(friend.id!!)}"),
+        )
+            .andExpect(jsonPath("$.data.challenges.length()").value(1))
+            .andExpect(jsonPath("$.data.challenges[0].challengeId").value(row.id!!))
+            .andExpect(jsonPath("$.data.challenges[0].challengeDate").value(upper.toString()))
+
+        accept(friend.id!!, row.id!!, "운동")
+            .andExpect(status().isOk)
+            .andExpect(jsonPath("$.error").value(false))
+            .andExpect(jsonPath("$.data.status").value("IN_PROGRESS"))
+        assertEquals(ChallengeStatus.IN_PROGRESS.name, challengeJpaRepository.findById(row.id!!).get().status)
+    }
+
+    @Test
+    fun `범위 밖 과 형식 오류는 HTTP 200 + 700 한 문구다 (400 이 아니다)`() {
+        val (me, friend) = twoFriends()
+        val today = KstTime.today()
+        val rejected = listOf(
+            today.minusDays(1).toString(),
+            today.plusMonths(KstDeadlineCalculator.MAX_MONTHS_AHEAD).plusDays(1).toString(),
+            "2026/11/20",
+            "2026-11-20 00:00:00",
+            "2026-02-30",
+        )
+
+        for (raw in rejected) {
+            createChallenge(me.id!!, friend.id!!, "운동", "커피", raw)
+                .andExpect(status().isOk)
+                .andExpect(jsonPath("$.error").value(true))
+                .andExpect(jsonPath("$.code").value(ResponseCode.SNACKBAR_ERROR))
+                .andExpect(jsonPath("$.message").value("오늘부터 3개월 안의 날짜를 골라주세요"))
+        }
+        assertEquals(0, challengeJpaRepository.findAll().size)
     }
 
     // ─── 7. DB 제약 (V5 부분 유니크 인덱스) ──────────────────────
@@ -550,7 +605,7 @@ class ChallengeCreateIntegrationTest {
         mockMvc.perform(
             MockMvcRequestBuilders.post("/api/v1/challenges")
                 .contentType(MediaType.APPLICATION_JSON)
-                .content("""{"opponentId":1,"myMission":"운동","betContent":"커피","deadlineType":"TODAY","signature":$SIGNATURE_FIELD}"""),
+                .content("""{"opponentId":1,"myMission":"운동","betContent":"커피","challengeDate":"${today()}","signature":$SIGNATURE_FIELD}"""),
         ).andExpect(jsonPath("$.code").value(ResponseCode.UNAUTHORIZED))
     }
 
@@ -616,19 +671,24 @@ class ChallengeCreateIntegrationTest {
     private fun endOfDay(date: LocalDate): LocalDateTime =
         KstDeadlineCalculator.endOfDay(date)
 
+    /** 요청 본문의 `challengeDate` — 서버와 같은 KST 시계로 만든다 (구 `TODAY`/`TOMORROW` 이관). */
+    private fun today(): String = KstTime.today().toString()
+
+    private fun tomorrow(): String = KstTime.today().plusDays(1).toString()
+
     private fun createChallenge(
         me: Long,
         opponentId: Long,
         mission: String,
         bet: String,
-        deadlineType: String,
+        challengeDate: String,
     ): ResultActions = mockMvc.perform(
         MockMvcRequestBuilders.post("/api/v1/challenges")
             .header("Authorization", "Bearer ${accessTokenFor(me)}")
             .contentType(MediaType.APPLICATION_JSON)
             .content(
                 """
-                {"opponentId":$opponentId,"myMission":"$mission","betContent":"$bet","deadlineType":"$deadlineType","signature":$SIGNATURE_FIELD}
+                {"opponentId":$opponentId,"myMission":"$mission","betContent":"$bet","challengeDate":"$challengeDate","signature":$SIGNATURE_FIELD}
                 """.trimIndent(),
             ),
     )
@@ -639,9 +699,9 @@ class ChallengeCreateIntegrationTest {
         opponentId: Long,
         mission: String,
         bet: String,
-        deadlineType: String,
+        challengeDate: String,
     ): Long {
-        createChallenge(challengerId, opponentId, mission, bet, deadlineType).andExpect(status().isOk)
+        createChallenge(challengerId, opponentId, mission, bet, challengeDate).andExpect(status().isOk)
         return challengeJpaRepository.findAll()
             .single { it.challengerId == challengerId && it.opponentId == opponentId && it.challengerMission == mission }
             .id!!

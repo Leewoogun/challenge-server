@@ -2,7 +2,6 @@ package com.lwg.challenge.controller.challenge.dto
 
 import com.fasterxml.jackson.annotation.JsonFormat
 import com.lwg.challenge.controller.common.BaseResponse
-import com.lwg.challenge.core.challenge.DeadlineType
 import com.lwg.challenge.domain.challenge.ChallengeResult
 import com.lwg.challenge.domain.challenge.ChallengeStatus
 import com.lwg.challenge.domain.challenge.Outcome
@@ -47,9 +46,22 @@ data class CreateChallengeBody(
     @field:Schema(example = "커피 사기", description = "내기 내용. trim 후 1~100자")
     val betContent: String?,
 
+    /**
+     * 마감 날짜 — KST `yyyy-MM-dd` **문자열** (challenge-deadline-date 계약 §1). 그 날짜가 끝나는 순간이 마감이다.
+     *
+     * ## 🔴 `LocalDate` 가 아니라 `String` 인 이유
+     *
+     * `@JsonFormat(pattern = WIRE_DATE)` 로 `LocalDate` 를 받으면 Jackson 이 `ofPattern` 포매터
+     * (ResolverStyle **SMART**)로 파싱해 `2026-02-30` 을 **조용히 `2026-02-28` 로 바꾼다** — 사용자가
+     * 고르지 않은 날짜로 챌린지가 걸린다. 그래서 문자열로 받고 service 가 STRICT 로 파싱한다.
+     * 형식 오류·없는 날짜·범위 밖이 같은 700 문구로 나가는 것도 이 경로라서다(계약 백엔드측 주의사항 ①).
+     */
     @field:NotNull(message = "마감을 선택해주세요")
-    @field:Schema(example = "TODAY", description = "TODAY = 오늘 자정 마감, TOMORROW = 내일 자정 마감 (KST 기준)")
-    val deadlineType: DeadlineType?,
+    @field:Schema(
+        example = "2026-11-20",
+        description = "마감 날짜 (KST, yyyy-MM-dd). 서버 오늘 ~ 오늘+3개월(달력 기준, 양끝 포함). 마감 = 이 날짜 익일 00:00",
+    )
+    val challengeDate: String?,
 
     /**
      * 영혼의 맹세 서명 — 벡터 스트로크 JSON **문자열** (soul-oath).
@@ -82,7 +94,7 @@ data class ChallengeCreateData(
     @field:Schema(example = "2026-07-28", description = "KST 기준 날짜. 평문 ISO date 문자열")
     @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = WIRE_DATE)
     val challengeDate: LocalDate,
-    @field:Schema(example = "2026-08-01 00:00:00", description = "KST 기준. TODAY 선택 시 challengeDate 익일 00:00")
+    @field:Schema(example = "2026-08-01 00:00:00", description = "KST 기준. challengeDate 익일 00:00")
     @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = WIRE_DATETIME)
     val deadline: LocalDateTime,
 )

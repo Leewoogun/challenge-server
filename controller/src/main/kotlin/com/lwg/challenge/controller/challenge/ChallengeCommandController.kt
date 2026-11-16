@@ -115,7 +115,8 @@ class ChallengeCommandController(
     @PostMapping("/challenges")
     @Operation(
         summary = "챌린지 신청 (PENDING 생성)",
-        description = "친구에게 1:1 챌린지를 건다. 본인 불가 / ACCEPTED 친구만 / 같은 날짜 양방향 중복 불가. " +
+        description = "친구에게 1:1 챌린지를 건다. 마감 날짜(challengeDate)는 KST 오늘 ~ 오늘+3개월. " +
+            "본인 불가 / ACCEPTED 친구만 / 같은 날짜 양방향 중복 불가. " +
             "opponent_mission 은 null 로 생성되고 상대가 수락하며 채운다.",
     )
     @SecurityRequirement(name = "bearerAuth")
@@ -128,7 +129,7 @@ class ChallengeCommandController(
             opponentId = body.opponentId ?: throw SnackbarException(MSG_OPPONENT_REQUIRED),
             myMission = body.myMission.orEmpty(),
             betContent = body.betContent.orEmpty(),
-            deadlineType = body.deadlineType ?: throw SnackbarException(MSG_DEADLINE_REQUIRED),
+            challengeDate = body.challengeDate ?: throw SnackbarException(MSG_DEADLINE_REQUIRED),
             signature = body.signature ?: throw SnackbarException(MSG_SIGNATURE_REQUIRED),
         )
         return ChallengeCreateResponse(

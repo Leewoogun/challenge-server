@@ -41,8 +41,8 @@ import java.time.YearMonth
  * ## 🔴 상한이 **서버 값**이어야 하는 이유
  *
  * 앱이 상한("이번 달")을 **기기 시계**로 계산하면 서버 값과 **다른 시계**에서 나온다. 이
- * 프로젝트는 이미 `DeadlineType` 에서 *"기기 시계 조작·타임존 불일치를 차단하고 마감 기준을
- * 서버로 일원화"* 를 규약으로 박아 뒀다(`KstDeadlineCalculator` KDoc). 같은 판단이다.
+ * 프로젝트는 이미 챌린지 마감에서 *"기기 시계 조작·타임존 불일치를 차단하고 마감 기준을
+ * 서버로 일원화"* 를 규약으로 박아 뒀다(`KstDeadlineCalculator` KDoc — 클라는 시각을 보내지 않는다). 같은 판단이다.
  *
  * 그래서 [getHistories] 의 `requestedMonth` 가 **nullable** 이다 — 앱의 첫 호출에는 월이 없고,
  * 그 응답의 에코가 곧 앱이 아는 "이번 달"이 된다. **앱은 시계를 아예 읽지 않는다.**
@@ -226,10 +226,13 @@ data class ChallengeHistoryPage(
      * **기록 전무 화면**을 가른다 — 후자만 *"챌린지 만들기"* CTA 를 띄운다(기록을 찾는 중인
      * 사용자를 보관함 밖으로 내보내면 안 된다).
      *
-     * ## 이 값은 과거로 밀리지 않는다
+     * ## ⚠️ 이 값은 과거로 밀릴 수 있고, **이번 달보다 뒤일 수도 있다** (challenge-deadline-date 이후)
      *
-     * `challengeDate` 가 소급 생성되지 않으므로(`KstDeadlineCalculator`: 생성 시점의 오늘 또는
-     * 내일) 한 번 정해지면 내려가지 않는다. 매 응답에 실어도 낭비가 아니다.
+     * `challengeDate` 는 소급 생성되지 않지만(생성 시점의 오늘 이후, 최대 3개월 뒤 —
+     * `KstDeadlineCalculator.isSelectable`) **기권은 마감 전에 `COMPLETED` 를 만든다.** 그래서
+     * 먼 날짜 챌린지를 기권하면 이 값이 **미래 월**이 될 수 있고, 이후 이른 날짜 챌린지가 끝나면
+     * 내려간다(`ChallengeRepository.findEarliestCompletedChallengeDate` KDoc). 위 판별 용도는
+     * null 여부만 보므로 영향이 없다 — **월 값 자체를 경계로 쓰지 마라**는 위 경고가 한 번 더 성립하는 이유다.
      */
     val firstArchivedMonth: YearMonth?,
     /** 그 달의 카드. **빌 수 있다** — 빈 달을 건너뛰지 않는 것이 사용자 확정 동작이다. */

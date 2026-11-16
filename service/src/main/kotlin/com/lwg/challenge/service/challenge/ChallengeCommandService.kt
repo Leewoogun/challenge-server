@@ -1,7 +1,6 @@
 package com.lwg.challenge.service.challenge
 
 import com.lwg.challenge.core.challenge.ChallengeSchedule
-import com.lwg.challenge.core.challenge.DeadlineType
 import com.lwg.challenge.core.challenge.KstDeadlineCalculator
 import com.lwg.challenge.domain.challenge.Challenge
 import com.lwg.challenge.domain.challenge.ChallengeRepository
@@ -26,7 +25,9 @@ import org.springframework.dao.DataIntegrityViolationException
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
 import java.time.Clock
+import java.time.LocalDate
 import java.time.LocalDateTime
+import java.time.format.DateTimeParseException
 
 /**
  * 챌린지 신청 / 수락 / 거절 / 취소 비즈니스 로직 (challenge-create T-B3).
@@ -69,8 +70,10 @@ class ChallengeCommandService(
     /**
      * 친구에게 챌린지를 신청한다. `PENDING` row 1건을 만든다.
      *
-     * 검증 순서는 **싼 것 → 비싼 것**: 본인 여부(무비용) → 길이(무비용) → 상대 존재(1 쿼리) →
-     * 친구 여부(1 쿼리) → 중복(1 쿼리). 앞에서 걸리면 뒤 쿼리를 아예 안 친다.
+     * 검증 순서는 **싼 것 → 비싼 것**: 본인 여부(무비용) → 길이(무비용) → 서명·마감 날짜(무비용) →
+     * 상대 존재(1 쿼리) → 친구 여부(1 쿼리) → 중복(1 쿼리). 앞에서 걸리면 뒤 쿼리를 아예 안 친다.
+     *
+     * @param challengeDate 마감 날짜 원문(`yyyy-MM-dd`). 파싱도 여기서 한다 — [parseSelectableDate].
      *
      * `opponent_mission` 은 null 로 INSERT 된다 — 상대가 수락하며 채운다 (V5 마이그레이션 선행).
      */
@@ -80,7 +83,7 @@ class ChallengeCommandService(
         opponentId: Long,
         myMission: String,
         betContent: String,
-        deadlineType: DeadlineType,
+        challengeDate: String,
         signature: String,
     ): Challenge {
         if (me == opponentId) {
@@ -92,6 +95,10 @@ class ChallengeCommandService(
         // 서명 검증은 DB 를 치기 전에 — 입력 문제로 거부될 요청에 쿼리 비용을 쓰지 않는다.
         SignatureValidator.validate(signature)
 
+        // 🔴 `now` 는 여기서 한 번만 읽는다 — 범위 판정·환산·중복 검사·createdAt 이 같은 순간을 본다.
+        val now: LocalDateTime = nowKst()
+        val schedule: ChallengeSchedule = KstDeadlineCalculator.scheduleFor(parseSelectableDate(challengeDate, now))
+
         val opponent = userRepository.findById(opponentId)
             ?: throw SnackbarException(MSG_OPPONENT_NOT_FOUND)
         if (opponent.status != UserStatus.ACTIVE) {
@@ -102,9 +109,6 @@ class ChallengeCommandService(
         if (!isFriend(me, opponentId)) {
             throw SnackbarException(MSG_NOT_FRIEND)
         }
-
-        val now: LocalDateTime = nowKst()
-        val schedule: ChallengeSchedule = KstDeadlineCalculator.calculate(deadlineType, now)
 
         // 사전 검사 — 양방향. 상대가 나에게 이미 건 경우도 중복이다.
         rejectIfDuplicated(me = me, opponentId = opponentId, schedule = schedule)
@@ -151,6 +155,8 @@ class ChallengeCommandService(
                     opponentMission = null,
                     betContent = bet,
                     challengeDate = schedule.challengeDate,
+                    // 머리말 = 서명한 날. 이 행의 createdAt 과 같은 now 다.
+                    oathDate = now.toLocalDate(),
                 ),
                 challengerSignatureData = signature,
                 challengerSignedAt = now,
@@ -223,6 +229,8 @@ class ChallengeCommandService(
                     opponentMission = mission,
                     betContent = challenge.betContent,
                     challengeDate = challenge.challengeDate,
+                    // 수락일이 아니라 생성일 — 신청 시 렌더와 머리말이 같아야 한다(ContractContent "머리말 날짜").
+                    oathDate = challenge.createdAt.toLocalDate(),
                 ),
                 opponentSignatureData = signature,
                 opponentSignedAt = signedAt,
@@ -346,6 +354,28 @@ class ChallengeCommandService(
     }
 
     /**
+     * 마감 날짜 원문을 파싱하고 범위를 확인한다. 실패는 전부 [MSG_DATE_OUT_OF_RANGE] 한 문구다.
+     *
+     * `LocalDate.parse` 는 ISO_LOCAL_DATE(ResolverStyle **STRICT**)라 `2026-02-30` 을 **거부**한다.
+     * `ofPattern("yyyy-MM-dd")`(SMART)는 그 값을 `02-28` 로 바꿔 받아들이므로 쓰지 마라
+     * (`CreateChallengeBody.challengeDate` 가 문자열로 받는 이유와 같다).
+     *
+     * 형식 오류와 범위 밖을 한 문구로 묶는 이유: 모바일은 분기하지 않고, 자정 경계로 *방금 고른
+     * "오늘"* 이 과거가 된 경우에도 읽히는 문장이어야 한다(계약 §1 에러 표).
+     */
+    private fun parseSelectableDate(raw: String, now: LocalDateTime): LocalDate {
+        val date: LocalDate = try {
+            LocalDate.parse(raw)
+        } catch (e: DateTimeParseException) {
+            throw SnackbarException(MSG_DATE_OUT_OF_RANGE)
+        }
+        if (!KstDeadlineCalculator.isSelectable(date, now)) {
+            throw SnackbarException(MSG_DATE_OUT_OF_RANGE)
+        }
+        return date
+    }
+
+    /**
      * 양방향 중복 검사. 걸리면 **방향에 따라 다른 문구**로 던진다.
      *
      * 상대가 나에게 건 PENDING 때문에 막힌 경우 "진행 중인 챌린지가 있어요" 라고 하면,
@@ -445,7 +475,8 @@ class ChallengeCommandService(
         const val MSG_BET_LENGTH = "내기 내용은 1자 이상 100자 이하로 입력해주세요"
         const val MSG_OPPONENT_NOT_FOUND = "상대를 찾을 수 없어요"
         const val MSG_NOT_FRIEND = "친구에게만 챌린지를 걸 수 있어요"
-        const val MSG_DUPLICATE_OWN = "오늘은 이 친구와 이미 챌린지가 있어요"
+        const val MSG_DATE_OUT_OF_RANGE = "오늘부터 3개월 안의 날짜를 골라주세요"
+        const val MSG_DUPLICATE_OWN = "이 날짜에 이 친구와 이미 챌린지가 있어요"
         const val MSG_DUPLICATE_REVERSE = "이 친구가 이미 도전장을 보냈어요. 받은 도전장을 확인해보세요"
         const val MSG_NOT_FOUND = "챌린지를 찾을 수 없어요"
         const val MSG_ALREADY_HANDLED = "이미 처리된 챌린지예요"
