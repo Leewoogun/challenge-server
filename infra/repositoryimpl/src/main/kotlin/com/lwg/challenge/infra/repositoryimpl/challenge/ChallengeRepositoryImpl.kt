@@ -39,8 +39,8 @@ class ChallengeRepositoryImpl(
     ): List<Challenge> =
         jpa.findCompletedHistoryByUserInMonth(userId, monthStart, nextMonthStart).map { it.toDomain() }
 
-    override fun findEarliestCompletedChallengeDate(userId: Long): LocalDate? =
-        jpa.findEarliestCompletedChallengeDate(userId)
+    override fun findEarliestArchivedDate(userId: Long): LocalDate? =
+        jpa.findEarliestArchivedDate(userId)
 
     override fun findById(id: Long): Challenge? =
         jpa.findById(id).map { it.toDomain() }.orElse(null)

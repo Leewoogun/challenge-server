@@ -49,8 +49,12 @@ import java.time.YearMonth
  *
  * ## 쿼리 3개
  *
- *  1. `MIN(challenge_date)` — 빈 상태 2종 판별용 (`findEarliestCompletedChallengeDate`)
- *  2. 그 달의 challenges — `challenge_date DESC, id DESC`
+ *  1. `MIN(귀속 날짜)` — 빈 상태 2종 판별용 (`findEarliestArchivedDate`)
+ *  2. 그 달의 challenges — `귀속 날짜 DESC, id DESC`
+ *
+ * **귀속 날짜 = `LEAST(challenge_date, completed_at 의 날짜)`** (2026-11-16, challenge-deadline-date 후속).
+ * 정상 판정은 `challenge_date` 와 같고, 기권은 **기권한 날**이다. 근거·반례는
+ * `ChallengeJpaRepository.findCompletedHistoryByUserInMonth` KDoc.
  *  3. users 일괄 조회 (상대방 N 명 닉네임) — **그 달이 비면 걸지 않는다**
  *
  * 카드에 인증 상태를 그리지 않아 verifications 를 조회하지 않는다.
@@ -93,7 +97,7 @@ class ChallengeHistoryService(
         // 🔴 **빈 상태 2종 판별 전용**이다. 하한이 아니다 — [ChallengeHistoryPage.firstArchivedMonth] KDoc.
         //    기록 0건이면 null 이고, 그 자체가 "보관함이 통째로 비었다" 의 신호다.
         val firstArchivedMonth: YearMonth? = challengeRepository
-            .findEarliestCompletedChallengeDate(userId)
+            .findEarliestArchivedDate(userId)
             ?.let { YearMonth.from(it) }
 
         val challenges: List<Challenge> = challengeRepository.findCompletedHistoryByUserInMonth(
@@ -182,7 +186,9 @@ data class ChallengeHistoryPage(
      */
     val month: YearMonth,
     /**
-     * 이 사용자의 **가장 오래된 `COMPLETED` 기록의 월.** 종료 기록이 0건이면 **null**.
+     * 이 사용자의 **가장 이른 보관함 귀속 월**(= 목록이 기록을 담는 달 중 가장 이른 달). 종료 기록이 0건이면 **null**.
+     * 목록과 같은 귀속 식(`LEAST(challenge_date, completed_at 의 날짜)`)의 MIN 이다 — 식이 다르면
+     * *"첫 기록은 X월"* 이라고 해 놓고 X월을 열면 비어 있게 된다.
      *
      * 🔴 **용도는 빈 상태 2종 판별 하나뿐이다** — `null` 이면 *"보관함이 통째로 비었다"*(기록 전무
      * 화면 + *"챌린지 만들기"* CTA), non-null 이면 *"이 달만 비었다"*(빈 달 화면, CTA 없음).
@@ -226,13 +232,16 @@ data class ChallengeHistoryPage(
      * **기록 전무 화면**을 가른다 — 후자만 *"챌린지 만들기"* CTA 를 띄운다(기록을 찾는 중인
      * 사용자를 보관함 밖으로 내보내면 안 된다).
      *
-     * ## ⚠️ 이 값은 과거로 밀릴 수 있고, **이번 달보다 뒤일 수도 있다** (challenge-deadline-date 이후)
+     * ## 이 값은 **이번 달보다 뒤일 수 없다** — 과거로는 드물게 밀린다 (2026-11-16 귀속 날짜 개정 이후)
      *
-     * `challengeDate` 는 소급 생성되지 않지만(생성 시점의 오늘 이후, 최대 3개월 뒤 —
-     * `KstDeadlineCalculator.isSelectable`) **기권은 마감 전에 `COMPLETED` 를 만든다.** 그래서
-     * 먼 날짜 챌린지를 기권하면 이 값이 **미래 월**이 될 수 있고, 이후 이른 날짜 챌린지가 끝나면
-     * 내려간다(`ChallengeRepository.findEarliestCompletedChallengeDate` KDoc). 위 판별 용도는
-     * null 여부만 보므로 영향이 없다 — **월 값 자체를 경계로 쓰지 마라**는 위 경고가 한 번 더 성립하는 이유다.
+     * 귀속 날짜는 `completed_at` 의 날짜 이하이고 `completed_at` 은 판정·기권이 일어난 과거 시각이라
+     * **항상 오늘 이하**다. (개정 전에는 먼 날짜 챌린지를 기권하면 `challenge_date` 의 미래 월이 됐다 —
+     * 같은 날 이 KDoc 에 그렇게 적었다가 개정으로 다시 거짓이 되어 고쳤다.)
+     *
+     * 과거로 밀리는 경우는 하나다: 마감은 지났지만 **판정 배치 전**인 챌린지가, 그 사이 기권으로
+     * 생긴 더 늦은 최소값보다 이른 `challenge_date` 로 늦게 확정될 때. 평소엔 자정~00:05 의 몇 분이고,
+     * 서버가 꺼져 판정이 밀리면 그만큼 넓어진다(`ChallengeRepository.findEarliestArchivedDate` KDoc).
+     * 위 판별 용도는 null 여부만 보므로 영향이 없다 — **월 값 자체를 경계로 쓰지 마라**.
      */
     val firstArchivedMonth: YearMonth?,
     /** 그 달의 카드. **빌 수 있다** — 빈 달을 건너뛰지 않는 것이 사용자 확정 동작이다. */
@@ -263,7 +272,10 @@ data class ChallengeHistoryPage(
 data class ChallengeHistoryView(
     val challengeId: Long,
     /**
-     * 챌린지 날짜. **조회 범위 키이자 정렬 키**다.
+     * 챌린지 날짜(= 마감일). 🔴 **조회 범위·정렬 키가 아니다** (2026-11-16 개정) — 키는 귀속 날짜
+     * `LEAST(challenge_date, completed_at 의 날짜)` 다. 정상 판정이면 이 값과 같고, **기권 카드는
+     * 기권한 달의 목록에 마감일(예: 11월 목록에 2/5)을 단 채 들어간다** — 카드가 보여주는 것은 그
+     * 챌린지의 마감일이라 수용된 동작이다.
      *
      * 🔴 1차에서는 *"앱이 앞 7글자로 잘라 쓰는 월 그룹 키"* 이기도 했다. 월 단위 조회가 되면서
      * 그 용도는 사라졌다 — 응답 하나가 이미 한 달치다.

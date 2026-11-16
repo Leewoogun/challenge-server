@@ -81,8 +81,32 @@ interface ChallengeJpaRepository : JpaRepository<ChallengeEntity, Long> {
     ): List<ChallengeEntity>
 
     /**
-     * 계약서 보관함 — **한 달치** `status = 'COMPLETED'` 를 `challenge_date DESC, id DESC` 로 반환
-     * (mypage T-B1, 2026-08-28 월 단위 개정).
+     * 계약서 보관함 — **한 달치** `status = 'COMPLETED'` 를 **귀속 날짜 DESC, id DESC** 로 반환
+     * (mypage T-B1, 2026-08-28 월 단위 개정 → 2026-11-16 귀속 날짜 개정).
+     *
+     * ## 🔴 귀속 날짜 = `LEAST(challenge_date, completed_at 의 날짜)` — 범위와 정렬이 **같은 식**이다
+     *
+     * 범위만 바꾸고 정렬을 `challenge_date` 로 두면 월 표시와 목록 순서가 다른 축을 따른다
+     * (기권 카드가 그 달 목록 맨 위에 마감일 순으로 끼어든다). 두 자리에 같은 식을 쓰고,
+     * `ChallengeHistoryQueryIntegrationTest` 가 두 축을 갈라놓는 시드로 둘 다 고정한다.
+     *
+     * - **정상 판정**: `completed_at` 은 항상 마감(= `challenge_date + 1일 00:00`) 이후라
+     *   LEAST = `challenge_date`. 2026-11-16 이전 규칙과 같다. 7월 31일 챌린지가 8월 1일 00:05 에
+     *   판정돼도 **7월**에 남는다 — 아래 `completed_at` 단독을 기각한 이유가 그대로 보존된다.
+     *   서버가 꺼져 판정이 며칠 밀려도 같다.
+     * - **기권**: 마감 전에 `COMPLETED` 가 되므로 `completed_at < challenge_date` 이고 LEAST =
+     *   **기권한 날**. 마감을 3개월 뒤까지 고를 수 있게 된 뒤(challenge-deadline-date), 기권한
+     *   기록이 `challenge_date` 의 달 — **아직 오지 않은 달이라 열 수 없다** — 에 갇혀 최대
+     *   3개월 동안 어디에도 안 보이던 문제를 이걸로 막는다(2026-11-16 사용자 결정).
+     *
+     * ## 🔴 `completed_at` 단독이 아니다
+     *
+     * [findRecentlyCompletedByUser] 와 **의도적으로 다르다.** 판정이 자정 직후 배치라
+     * 7월 31일 챌린지의 `completed_at` 은 8월 1일 00:05 다. `completed_at` 으로 범위를 자르면
+     * **7월 마지막 날 챌린지가 8월 응답에 들어간다** — 카드에 적힌 날짜(7/31)와 화면 상단의
+     * 월 표시(8월)가 한 화면에서 다른 말을 하게 된다. (pm 이 처음 *"completedAt 월"* 로 안내했다가
+     * 이 반례로 정정한 이력이 있다 — 되돌리지 마라.) 홈 목록이 `completed_at DESC` 인 것은
+     * *"판정이 방금 났다"* 를 보여주는 다른 목적이라 서로 옳다.
      *
      * ## 🔴 범위가 반개구간이다 — `>= :monthStart AND < :nextMonthStart`
      *
@@ -90,16 +114,14 @@ interface ChallengeJpaRepository : JpaRepository<ChallengeEntity, Long> {
      * 하나 생기는데, 반개구간은 **"다음 달 1일"** 하나만 알면 되고 그건
      * `YearMonth.plusMonths(1).atDay(1)` 로 분기 없이 나온다. 경계 버그가 생길 자리를 없앤다.
      *
-     * ## 🔴 정렬·범위 키가 `completed_at` 이 아니라 `challenge_date` 다
-     *
-     * [findRecentlyCompletedByUser] 와 **의도적으로 다르다.** 판정이 자정 직후 배치라
-     * 7월 31일 챌린지의 `completed_at` 은 8월 1일 00:05 다. `completed_at` 으로 범위를 자르면
-     * **7월 마지막 날 챌린지가 8월 응답에 들어간다** — 카드에 적힌 날짜(7/31)와 화면 상단의
-     * 월 표시(8월)가 한 화면에서 다른 말을 하게 된다. 홈 목록이 `completed_at DESC` 인 것은
-     * *"판정이 방금 났다"* 를 보여주는 다른 목적이라 서로 옳다.
-     *
-     * 2차 키가 `id DESC` 인 이유: `challenge_date` 는 날짜라 같은 날 여러 건이 가능하다.
+     * 2차 키가 `id DESC` 인 이유: 귀속 날짜는 날짜라 같은 날 여러 건이 가능하다.
      * 동률에서 순서가 흔들리면 같은 목록을 두 번 불러올 때 카드 순서가 바뀐다.
+     *
+     * ## 인덱스 — 식이 인덱스를 잃게 하지 않는다 (2026-11-16 EXPLAIN 실측)
+     *
+     * 이 쿼리의 접근 경로는 처음부터 `(challenger_id, status)` / `(opponent_id, status)` 두 인덱스의
+     * BitmapOr 이고, 날짜 범위는 **그 뒤의 Filter** 였다(`challenge_date` 인덱스는 없다). 식으로
+     * 바꿔도 같은 계획이다. 한 사용자의 `COMPLETED` 건수가 곧 스캔 범위라 식 인덱스는 두지 않았다.
      *
      * `status` 를 리터럴로 박은 것은 [findRecentlyCompletedByUser] 와 같은 판단이다 —
      * 보관함은 `COMPLETED` 만 의미가 있고, 파라미터로 열어 두면 다른 값이 들어와
@@ -115,9 +137,9 @@ interface ChallengeJpaRepository : JpaRepository<ChallengeEntity, Long> {
           FROM ChallengeEntity c
          WHERE (c.challengerId = :userId OR c.opponentId = :userId)
            AND c.status = 'COMPLETED'
-           AND c.challengeDate >= :monthStart
-           AND c.challengeDate < :nextMonthStart
-         ORDER BY c.challengeDate DESC, c.id DESC
+           AND LEAST(c.challengeDate, CAST(c.completedAt AS LocalDate)) >= :monthStart
+           AND LEAST(c.challengeDate, CAST(c.completedAt AS LocalDate)) < :nextMonthStart
+         ORDER BY LEAST(c.challengeDate, CAST(c.completedAt AS LocalDate)) DESC, c.id DESC
         """,
     )
     fun findCompletedHistoryByUserInMonth(
@@ -127,27 +149,23 @@ interface ChallengeJpaRepository : JpaRepository<ChallengeEntity, Long> {
     ): List<ChallengeEntity>
 
     /**
-     * 보관함의 **과거 하한** — 이 사용자의 가장 오래된 `COMPLETED` 챌린지 날짜. 없으면 null.
+     * 이 사용자의 가장 이른 **보관함 귀속 날짜** — [findCompletedHistoryByUserInMonth] 와 **같은 식**의 MIN.
+     * `COMPLETED` 가 없으면 null.
      *
-     * 앱의 `<` 화살표 비활성 판정에 쓴다. 이 날짜의 월보다 이전은 **0건인 것이 보장**되므로
-     * 그 아래로 걸어 들어가게 두면 *"더 뒤에 있을지도"* 라는 거짓 기대를 만든다
-     * (`ChallengeRepository.findEarliestCompletedChallengeDate` KDoc).
+     * 용도는 `firstArchivedMonth`(빈 상태 2종 판별)다 — `ChallengeRepository.findEarliestArchivedDate` KDoc.
+     * 보관함 월과 다른 식을 쓰면 *"첫 기록은 X월"* 이라고 말해 놓고 X월을 열면 비어 있게 된다.
      *
-     * `MIN` 을 쓰는 이유: `EXISTS(... < :monthStart)` 로도 불리언은 나오지만, 같은 인덱스
-     * 스캔으로 **가장 오래된 달 자체**까지 얻을 수 있다. 계약이 그 값을 노출하게 되면
-     * 쿼리를 다시 설계하지 않아도 된다.
-     *
-     * 범위 조건이 없다 — 하한은 조회 중인 달과 무관한 사용자 단위 상수다.
+     * 범위 조건이 없다 — 조회 중인 달과 무관한 사용자 단위 상수다.
      */
     @Query(
         """
-        SELECT MIN(c.challengeDate)
+        SELECT MIN(LEAST(c.challengeDate, CAST(c.completedAt AS LocalDate)))
           FROM ChallengeEntity c
          WHERE (c.challengerId = :userId OR c.opponentId = :userId)
            AND c.status = 'COMPLETED'
         """,
     )
-    fun findEarliestCompletedChallengeDate(@Param("userId") userId: Long): LocalDate?
+    fun findEarliestArchivedDate(@Param("userId") userId: Long): LocalDate?
 
     /**
      * 배치 판정 대상 — `status IN (:statuses) AND deadline <= :now`, deadline 오름차순.

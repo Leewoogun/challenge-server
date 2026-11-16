@@ -24,7 +24,7 @@ data class ChallengeHistoryResponse(
     val data: ChallengeHistoryMonthData,
 ) : BaseResponse()
 
-@Schema(description = "보관함 한 달치 — 조회한 월 + 과거 하한 + 카드 목록")
+@Schema(description = "보관함 한 달치 — 조회한 월 + 첫 기록 월(빈 상태 판별용) + 카드 목록")
 data class ChallengeHistoryMonthData(
     /**
      * 실제로 조회한 월. 요청에 `month` 가 없었으면 **서버가 정한 이번 달(KST)** 이다.
@@ -41,7 +41,9 @@ data class ChallengeHistoryMonthData(
 
 
     /**
-     * 이 사용자의 **가장 오래된 `COMPLETED` 기록의 월.** 🔴 **nullable** — 종료 기록 0건이면 null.
+     * 이 사용자의 **가장 이른 보관함 귀속 월**(목록과 같은 귀속 식 `LEAST(challenge_date, completed_at 의 날짜)`
+     * 의 MIN, 2026-11-16 개정). 🔴 **nullable** — 종료 기록 0건이면 null. 귀속 날짜가 판정·기권 시각 이하라
+     * **이번 달보다 뒤일 수 없다.**
      *
      * 🔴 **용도는 빈 상태 2종 판별 하나뿐이다** — `null` 이면 *"보관함이 통째로 비었다"*(기록 전무
      * 화면 + *"챌린지 만들기"* CTA), non-null 이면 *"이 달만 비었다"*(빈 달 화면, CTA 없음).
@@ -64,14 +66,17 @@ data class ChallengeHistoryMonthData(
     @field:Schema(
         example = "2026-08",
         nullable = true,
-        description = "가장 오래된 COMPLETED 기록의 월(`yyyy-MM`). 종료 기록이 없으면 null. " +
+        description = "가장 이른 보관함 귀속 월(`yyyy-MM`) — histories 가 담기는 달 중 가장 이른 달. " +
+            "종료 기록이 없으면 null. " +
             "**빈 상태 2종 판별 전용** — 경계로 쓰지 않는다",
     )
     @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = WIRE_MONTH)
     val firstArchivedMonth: YearMonth?,
 
     @field:Schema(
-        description = "그 달의 종료(COMPLETED) 챌린지를 `challengeDate` 내림차순(같은 날은 id 내림차순)으로 담는다. " +
+        description = "그 달에 귀속된 종료(COMPLETED) 챌린지를 귀속 날짜 내림차순(같은 날은 id 내림차순)으로 담는다. " +
+            "귀속 날짜 = min(challengeDate, 판정·기권 날짜) — 정상 판정은 challengeDate 의 달, " +
+            "기권은 **기권한 달**이다(그래서 기권 카드의 challengeDate 는 그 달 밖일 수 있다). " +
             "**빌 수 있다** — 빈 달을 건너뛰지 않는 것이 확정된 동작이라 `[]` 는 정상 응답이다. " +
             "빈 배열 자체로는 '이 달만 비었다'와 '기록이 하나도 없다'가 구분되지 않는다 — " +
             "`firstArchivedMonth == null` 인 것이 후자다.",
@@ -85,13 +90,13 @@ data class ChallengeHistoryDto(
     val challengeId: Long,
 
     /**
-     * 챌린지 날짜. **조회 범위 키이자 정렬 키**다.
+     * 챌린지 날짜(= 마감일). 🔴 **2026-11-16 부터 조회 범위·정렬 키가 아니다** — 키는 귀속 날짜
+     * `LEAST(challenge_date, completed_at 의 날짜)` 다(`ChallengeRepository.findCompletedHistoryByUserInMonth` KDoc).
      *
-     * 🔴 **판정 시각(`completedAt`)이 아니다.** 판정이 자정 직후 배치라 7월 31일 챌린지의
-     * 판정 시각은 8월 1일 00:05 다 — 그걸로 범위를 자르면 **7월 마지막 날 챌린지가 8월
-     * 응답에 들어가서**, 카드에 적힌 날짜(7/31)와 화면 상단의 월 표시(8월)가 한 화면에서
-     * 다른 말을 한다. 홈 목록이 판정 시각 순인 것은 목적이 다르기 때문이다
-     * (`ChallengeRepository.findCompletedHistoryByUserInMonth` KDoc).
+     * - 정상 판정: 귀속 날짜 = 이 값. 판정 시각(`completedAt`) 단독이 아닌 이유 — 7월 31일 챌린지의
+     *   판정은 8월 1일 00:05 라, 그걸로 자르면 카드의 7/31 과 화면의 8월이 한 화면에서 다른 말을 한다.
+     * - 기권: 귀속 날짜 = 기권한 날. **기권 카드는 기권한 달 목록에 이 마감일을 단 채 들어간다**
+     *   (예: 11월 목록에 `2027-02-05`). 카드가 보여주는 것은 그 챌린지의 마감일이라 수용된 동작이다.
      *
      * ⚠️ 1차에서는 *"앱이 앞 7글자로 자르는 월 그룹 키"* 이기도 했다. 월 단위 조회가 되면서
      * 그 용도는 사라졌다 — 응답 하나가 이미 한 달치다.

@@ -1032,7 +1032,7 @@ private class FakeChallengeRepository : ChallengeRepository {
         nextMonthStart: LocalDate,
     ): List<Challenge> = emptyList()
 
-    override fun findEarliestCompletedChallengeDate(userId: Long): LocalDate? = null
+    override fun findEarliestArchivedDate(userId: Long): LocalDate? = null
 
     override fun findById(id: Long): Challenge? = store[id]
     /** 잠금은 흉내낼 수 없다 — 이 fake 로는 동시성이 검증되지 않는다 (JudgementFakes KDoc). */

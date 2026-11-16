@@ -28,7 +28,8 @@ import java.time.ZoneId
  * ## 무엇을 덮는가
  *
  * **1차부터 있던 축 (개정에서 안 바뀐 것)**
- * 1. **정렬**: `challengeDate DESC`, 같은 날은 `id DESC`.
+ * 1. **정렬**: 귀속 날짜 DESC, 같은 날은 `id DESC`. (귀속 날짜 = `LEAST(challengeDate, completedAt 의 날짜)`,
+ *    2026-11-16 개정 — 정상 판정에선 `challengeDate` 와 같다.)
  * 2. **`COMPLETED` 만**: `EXPIRED`·`IN_PROGRESS` 는 목록에 없다.
  * 3. **역할 → 내 시점 환산**: 같은 row 가 조회자에 따라 `WIN` 이 되기도 `LOSE` 가 되기도 한다.
  *    뒤집기 자체는 `ChallengeVerdict` 의 것이고 여기서 보는 것은 **인자를 옳게 넘겼는가**다
@@ -39,15 +40,15 @@ import java.time.ZoneId
  * 5. **월 범위**: 다른 달은 안 담긴다. 경계는 반개구간(1일 포함, 익월 1일 제외)이고 2월도 옳다.
  * 6. **기본값**: `requestedMonth = null` 이면 **서버 시계의 이번 달**이다 — 앱이 기기 시계로
  *    이번 달을 계산하지 않아도 되게 하는 것이 이 기본값의 존재 이유다.
- * 7. **과거 하한**: `firstArchivedMonth` — 가장 오래된 `COMPLETED` 기록의 월. 🔴 **절대값이고
+ * 7. **첫 기록 월**: `firstArchivedMonth` — 가장 이른 귀속 월. 🔴 **절대값이고
  *    요청한 달과 무관하게 매 응답 같은 값**이며, **기록 0건이면 `null`** 이다.
  *    (불리언 `hasPrevious`/`hasNext` 는 연타에서 경계를 한 탭 늦게 알려줘 기각됐다 —
  *    `ChallengeHistoryPage.firstArchivedMonth` KDoc.)
  * 8. **미래 달 거부**: `SnackbarException`(code 700). clamp 하지 않는다.
  *
- * ⚠️ **저장소를 흉내낸 것은 필터·정렬·MIN 까지다.** 실제 JPQL 이 반개구간으로 자르는지는
- * 여기서 알 수 없다 — fake 가 같은 규칙을 다시 구현할 뿐이다. 그 축은 throwaway DB 실구동으로
- * 따로 확인한다 (backend-report).
+ * ⚠️ **저장소를 흉내낸 것은 필터·정렬·MIN 까지다.** 실제 JPQL 이 반개구간·귀속 식으로 자르는지는
+ * 여기서 알 수 없다 — fake 가 같은 규칙을 다시 구현할 뿐이다. 그 축은
+ * `ChallengeHistoryQueryIntegrationTest`(Testcontainers, 두 축을 갈라놓는 시드)가 실제 DB 로 고정한다.
  *
  * fake 를 **중첩 클래스**로 둔 이유: 같은 패키지에 `FakeChallenges`/`FakeChallengeRepository`/
  * `FakeUserRepository` 가 이미 있어 top-level 로 두면 JVM 클래스명이 충돌한다
@@ -76,7 +77,7 @@ class ChallengeHistoryServiceTest {
         users.put(user(other, "민수"))
     }
 
-    // ─── 1. 정렬 — challengeDate DESC, 같은 날은 id DESC ──────────
+    // ─── 1. 정렬 — 귀속 날짜 DESC, 같은 날은 id DESC ──────────────
 
     @Test
     fun `최근 날짜가 먼저 나온다`() {
@@ -105,7 +106,8 @@ class ChallengeHistoryServiceTest {
     }
 
     /**
-     * 🔴 **범위·정렬 축이 `completedAt` 이 아니라 `challengeDate` 라는 것을 고정한다.**
+     * 🔴 **정상 판정에서 범위·정렬 축이 `completedAt` 단독이 아니라는 것을 고정한다**
+     * (귀속 날짜 = `LEAST(challengeDate, completedAt 의 날짜)` 라 정상 판정은 `challengeDate` 다).
      *
      * 판정이 자정 직후 배치라 7월 31일 챌린지의 `completedAt` 은 8월 1일 00:05 다. 여기서는
      * 그 상황을 그대로 만들었다 — **7월을 조회하는데 7월 31일 건의 판정 시각은 8월**이다.
@@ -508,9 +510,8 @@ class ChallengeHistoryServiceTest {
     /**
      * 실제 구현과 **같은 필터·정렬·MIN** 을 지킨다 — 어긋나면 이 테스트가 거짓말을 한다.
      *
-     * 범위는 반개구간 `[monthStart, nextMonthStart)`, 정렬은 `challengeDate DESC` 다음
-     * `id DESC` 다. `completedAt` 은 일부러 **어디에도 쓰지 않는다** — 그게 이 목록의 결정
-     * 사항이기 때문이다.
+     * 범위는 반개구간 `[monthStart, nextMonthStart)` 이고 범위·정렬·MIN 이 모두 **귀속 날짜**
+     * `minOf(challengeDate, completedAt 의 날짜)` 다 (JPQL 의 `LEAST(…)` 와 같은 규칙, 2026-11-16 개정).
      */
     private class FakeHistoryStore : ChallengeRepository {
         private val store = LinkedHashMap<Long, Challenge>()
@@ -528,11 +529,14 @@ class ChallengeHistoryServiceTest {
             monthStart: LocalDate,
             nextMonthStart: LocalDate,
         ): List<Challenge> = completedOf(userId)
-            .filter { !it.challengeDate.isBefore(monthStart) && it.challengeDate.isBefore(nextMonthStart) }
-            .sortedWith(compareByDescending<Challenge> { it.challengeDate }.thenByDescending { it.id })
+            .filter { !archiveDate(it).isBefore(monthStart) && archiveDate(it).isBefore(nextMonthStart) }
+            .sortedWith(compareByDescending<Challenge> { archiveDate(it) }.thenByDescending { it.id })
 
-        override fun findEarliestCompletedChallengeDate(userId: Long): LocalDate? =
-            completedOf(userId).minOfOrNull { it.challengeDate }
+        override fun findEarliestArchivedDate(userId: Long): LocalDate? =
+            completedOf(userId).minOfOrNull { archiveDate(it) }
+
+        /** COMPLETED 는 항상 completedAt 을 가진다 — fake 시드도 그렇게 만든다. */
+        private fun archiveDate(c: Challenge): LocalDate = minOf(c.challengeDate, c.completedAt!!.toLocalDate())
 
         override fun findById(id: Long): Challenge? = store[id]
         /** 잠금은 흉내낼 수 없다 — 이 fake 로는 동시성이 검증되지 않는다 (JudgementFakes KDoc). */

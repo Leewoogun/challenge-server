@@ -101,7 +101,7 @@ internal class FakeChallenges : ChallengeRepository {
         nextMonthStart: LocalDate,
     ): List<Challenge> = emptyList()
 
-    override fun findEarliestCompletedChallengeDate(userId: Long): LocalDate? = null
+    override fun findEarliestArchivedDate(userId: Long): LocalDate? = null
 
     override fun findReceivedPending(opponentId: Long, now: LocalDateTime): List<ReceivedChallenge> = emptyList()
 

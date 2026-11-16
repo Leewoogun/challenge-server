@@ -44,12 +44,16 @@ interface ChallengeRepository {
 
     /**
      * 계약서 보관함 — `(challenger = :u OR opponent = :u) AND status = COMPLETED` 중
-     * **`challengeDate` 가 `[monthStart, nextMonthStart)` 에 드는 것**을
-     * `challenge_date DESC, id DESC` 로 반환 (mypage T-B1, 2026-08-28 월 단위 개정).
+     * **귀속 날짜가 `[monthStart, nextMonthStart)` 에 드는 것**을 `귀속 날짜 DESC, id DESC` 로 반환
+     * (mypage T-B1, 2026-08-28 월 단위 개정 → 2026-11-16 귀속 날짜 개정).
+     *
+     * **귀속 날짜 = `LEAST(challenge_date, completed_at 의 날짜)`.** 정상 판정이면 `challenge_date`
+     * 그대로이고, **기권은 기권한 날**이다 — 마감 전에 끝난 기록이 아직 오지 않은 마감 월에 갇혀
+     * 보이지 않던 문제(마감 최대 3개월, challenge-deadline-date)를 막는다. 상세는 구현체 KDoc.
      *
      * ## 🔴 [findRecentlyCompletedByUser] 와 축이 다르다 — 그게 이 메서드가 따로 있는 이유다
      *
-     * 그쪽은 `completed_at` 이고 이쪽은 **`challenge_date`** 다. 판정이 자정 직후 배치라
+     * 그쪽은 `completed_at` 이고 이쪽은 **귀속 날짜**(정상 판정에선 `challenge_date`)다. 판정이 자정 직후 배치라
      * 7월 31일 챌린지의 `completed_at` 은 8월 1일 00:05 다 — `completed_at` 으로 범위를 자르면
      * **7월 마지막 날 챌린지가 8월 응답에 들어가서**, 카드에 적힌 날짜(7/31)와 화면 상단의 월
      * 표시(8월)가 한 화면에서 서로 다른 말을 한다. 반대로 홈 목록은 *"판정이 방금 났다"* 를
@@ -79,7 +83,9 @@ interface ChallengeRepository {
     ): List<Challenge>
 
     /**
-     * 이 사용자의 가장 오래된 `COMPLETED` 챌린지의 `challengeDate`. 종료 기록이 없으면 null.
+     * 이 사용자의 가장 이른 **보관함 귀속 날짜** — [findCompletedHistoryByUserInMonth] 와 같은 식
+     * `LEAST(challenge_date, completed_at 의 날짜)` 의 MIN. 종료 기록이 없으면 null.
+     * (2026-11-16 `findEarliestCompletedChallengeDate` 에서 개명 — 값이 더는 `challengeDate` 가 아니다.)
      *
      * ## 🔴 보관함의 **과거 하한**이다 — 앱의 `<` 비활성 판정에 쓴다
      *
@@ -88,20 +94,21 @@ interface ChallengeRepository {
      * 사용자가 *"더 뒤에 있나"* 를 확인할 방법이 없고, 보관함은 *"이게 네 기록 전부다"* 라고
      * 주장하는 화면이라 **화면이 그 주장을 못 하게 된다.**
      *
-     * ## ⚠️ 이 값은 **과거로 밀릴 수 있다** (challenge-deadline-date 이후)
+     * ## ⚠️ 이 값은 **오늘을 넘지 않고, 과거로는 드물게 밀린다** (2026-11-16 귀속 날짜 개정 이후)
      *
-     * `challengeDate` 는 생성 시점의 오늘 이후이고(소급 생성 없음 — `KstDeadlineCalculator.isSelectable`),
-     * 최대 3개월 뒤까지 고를 수 있다. 그런데 **기권은 마감 전에 `COMPLETED` 를 만든다**
-     * (`ChallengeForfeitService`). 그래서 먼 날짜 챌린지를 기권해 최소값이 미래 날짜에 잡힌 뒤,
-     * 그보다 이른 날짜의 챌린지가 끝나면 **최소값이 내려간다.** 마감이 오늘/내일 2지선다이던
-     * 시절에는 그 폭이 하루라 *"내려가지 않는다"* 로 적었으나, 이제는 참이 아니다.
+     * 귀속 날짜 ≤ `completed_at` 의 날짜 ≤ 오늘이라 **미래가 될 수 없다**(개정 전에는 먼 날짜
+     * 챌린지를 기권하면 `challenge_date` 의 미래 날짜가 최소값이 될 수 있었다).
+     *
+     * 내려가는 경우는 하나다: 기권이 최소값 F 를 만든 뒤, 마감은 지났지만 판정 배치 전이던
+     * 챌린지(`challenge_date` < F)가 늦게 `COMPLETED` 가 될 때. 평소엔 자정 직후 배치까지의 몇 분이고,
+     * 서버가 꺼져 판정이 밀리면 그만큼 넓어진다. *"내려가지 않는다"* 로 단정하지 마라.
      * 보관함은 2026-08-28 개정으로 이 값을 하한으로 쓰지 않는다(`ChallengeHistoryPage.firstArchivedMonth`).
      *
      * 0건이면 null 이고, 그때 호출부는 하한을 **이번 달**로 삼는다(= 상한과 같아져 양쪽 화살표가
      * 모두 죽는다). 아무 데도 기록이 없는데 뒤로 걷게 두면 *"더 찾아보면 있을지도"* 라는 거짓
      * 기대를 만든다.
      */
-    fun findEarliestCompletedChallengeDate(userId: Long): LocalDate?
+    fun findEarliestArchivedDate(userId: Long): LocalDate?
 
     /** id 로 단건 조회. 없으면 null. (수락/거절/취소의 권한·상태 검증 진입점) */
     fun findById(id: Long): Challenge?

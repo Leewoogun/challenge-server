@@ -646,7 +646,7 @@ class NotificationQueryServiceTest {
             nextMonthStart: LocalDate,
         ): List<Challenge> = error("알림 조회가 보관함을 읽었다")
 
-        override fun findEarliestCompletedChallengeDate(userId: Long): LocalDate? =
+        override fun findEarliestArchivedDate(userId: Long): LocalDate? =
             error("알림 조회가 보관함 하한을 읽었다")
 
         /** 🔴 행마다 단건 조회로 되돌아가는 구현을 막는다 — 그게 정확히 N+1 이다. */

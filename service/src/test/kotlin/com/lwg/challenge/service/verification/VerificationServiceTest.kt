@@ -1065,7 +1065,7 @@ private class FakeChallengeRepository : ChallengeRepository {
         nextMonthStart: LocalDate,
     ): List<Challenge> = emptyList()
 
-    override fun findEarliestCompletedChallengeDate(userId: Long): LocalDate? = null
+    override fun findEarliestArchivedDate(userId: Long): LocalDate? = null
 
     /** 판정 배치 전용 — 이 테스트가 다루는 경로가 아니다 (`ChallengeJudgementRunnerTest` 소관). */
     override fun findDueByStatus(statuses: Collection<ChallengeStatus>, now: LocalDateTime): List<Challenge> =

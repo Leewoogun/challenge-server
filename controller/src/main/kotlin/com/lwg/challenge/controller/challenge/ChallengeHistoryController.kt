@@ -30,8 +30,8 @@ import java.time.format.DateTimeParseException
  * ## 🔴 [ActiveChallengeController] 에 얹지 않았다
  *
  * 같은 `/api/v1/challenges` 네임스페이스지만 **응답 shape 도 정렬 축도 다르다** —
- * 홈은 `deadline`/`completed_at` 축의 진행형 목록이고 보관함은 `challengeDate` 축의 종료
- * 기록이다. 한 컨트롤러에 두면 두 계약이 한 파일에서 같이 흔들린다
+ * 홈은 `deadline`/`completed_at` 축의 진행형 목록이고 보관함은 귀속 날짜
+ * (`LEAST(challenge_date, completed_at 의 날짜)`, 2026-11-16 개정) 축의 종료 기록이다. 한 컨트롤러에 두면 두 계약이 한 파일에서 같이 흔들린다
  * (`ChallengeCommandController` 와 [ActiveChallengeController] 가 이미 갈라져 있는 이유와 같다).
  *
  * ## 경로 충돌은 새로운 위험이 아니다
@@ -56,7 +56,8 @@ class ChallengeHistoryController(
     @Operation(
         summary = "계약서 보관함 — 한 달치 조회",
         description = "현재 사용자가 challenger 또는 opponent 인 COMPLETED 챌린지 중 " +
-            "`month` 에 해당하는 것을 `challengeDate` 내림차순(같은 날은 id 내림차순)으로 반환한다. " +
+            "`month` 에 귀속된 것을 귀속 날짜 내림차순(같은 날은 id 내림차순)으로 반환한다. " +
+            "귀속 날짜 = min(challengeDate, 판정·기권 날짜) — 정상 판정은 challengeDate 의 달, 기권은 기권한 달. " +
             "`month` 를 생략하면 **서버 KST 기준 이번 달**이다 — 앱의 첫 진입이 기기 시계 없이 " +
             "이번 달로 열리도록 한 것이며, 그 응답의 `month` 에코가 앱이 쓰는 **상한**이 된다. " +
             "🔴 **과거 하한은 없다** — `<` 는 항상 활성이고 어느 과거 달을 요청해도 빈 달로 " +
