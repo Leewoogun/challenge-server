@@ -4,14 +4,16 @@ import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.lwg.challenge.core.auth.JwtTokenProvider
 import com.lwg.challenge.core.time.KstTime
+import com.lwg.challenge.domain.challenge.Challenge
+import com.lwg.challenge.domain.challenge.ChallengeRepository
 import com.lwg.challenge.domain.challenge.ChallengeStatus
 import com.lwg.challenge.domain.notification.NotificationType
 import com.lwg.challenge.domain.user.UserStatus
 import com.lwg.challenge.infra.entity.auth.UserEntity
-import com.lwg.challenge.infra.entity.challenge.ChallengeEntity
 import com.lwg.challenge.infra.entity.notification.NotificationEntity
 import com.lwg.challenge.infra.jpa.auth.UserJpaRepository
 import com.lwg.challenge.infra.jpa.challenge.ChallengeJpaRepository
+import com.lwg.challenge.infra.jpa.challenge.ChallengeParticipantJpaRepository
 import com.lwg.challenge.infra.jpa.notification.NotificationJpaRepository
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.AfterEach
@@ -87,6 +89,13 @@ class NotificationReferencePendingIntegrationTest {
     @Autowired
     lateinit var challengeJpaRepository: ChallengeJpaRepository
 
+    // group-challenge-schema — 시드는 도메인 저장소로 넣는다(참가자 행까지 한 번에). 정리는 FK 순서대로.
+    @Autowired
+    lateinit var challengeRepository: ChallengeRepository
+
+    @Autowired
+    lateinit var participantJpaRepository: ChallengeParticipantJpaRepository
+
     @Autowired
     lateinit var notificationJpaRepository: NotificationJpaRepository
 
@@ -136,6 +145,7 @@ class NotificationReferencePendingIntegrationTest {
     fun resetState() {
         // FK 의존 역순으로 정리.
         notificationJpaRepository.deleteAll()
+        participantJpaRepository.deleteAll()
         challengeJpaRepository.deleteAll()
         userJpaRepository.deleteAll()
     }
@@ -245,8 +255,8 @@ class NotificationReferencePendingIntegrationTest {
         opponentId: Long,
         challengeDate: LocalDate,
         deadline: LocalDateTime,
-    ): ChallengeEntity = challengeJpaRepository.save(
-        ChallengeEntity(
+    ): Challenge = challengeRepository.save(
+        Challenge(
             id = null,
             challengerId = challengerId,
             opponentId = opponentId,
@@ -256,10 +266,11 @@ class NotificationReferencePendingIntegrationTest {
             betContent = "시드 내기",
             challengeDate = challengeDate,
             deadline = deadline,
-            status = ChallengeStatus.PENDING.name,
+            status = ChallengeStatus.PENDING,
             result = null,
             createdAt = KstTime.now(),
             completedAt = null,
+            forfeitedBy = null,
         ),
     )
 

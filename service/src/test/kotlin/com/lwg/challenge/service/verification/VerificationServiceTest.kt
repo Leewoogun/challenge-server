@@ -1071,13 +1071,6 @@ private class FakeChallengeRepository : ChallengeRepository {
     override fun findDueByStatus(statuses: Collection<ChallengeStatus>, now: LocalDateTime): List<Challenge> =
         emptyList()
 
-    override fun findConflicting(
-        userA: Long,
-        userB: Long,
-        challengeDate: LocalDate,
-        statuses: Collection<ChallengeStatus>,
-    ): List<Challenge> = emptyList()
-
     override fun save(challenge: Challenge): Challenge = challenge.also { put(it) }
     override fun saveAndFlush(challenge: Challenge): Challenge = save(challenge)
     override fun deleteById(id: Long) {

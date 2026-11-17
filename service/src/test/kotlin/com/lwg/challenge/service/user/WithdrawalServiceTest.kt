@@ -622,13 +622,6 @@ private class RecordingChallengeRepository : ChallengeRepository {
         now: LocalDateTime,
     ): Set<Long> = error("탈퇴 경로는 응답 대기 판정을 하지 않는다")
 
-    override fun findConflicting(
-        userA: Long,
-        userB: Long,
-        challengeDate: LocalDate,
-        statuses: Collection<ChallengeStatus>,
-    ): List<Challenge> = emptyList()
-
     /** 탈퇴는 챌린지를 **지우기만 한다** — 상태를 바꾸는 순간 그건 다른 정책이다. */
     override fun save(challenge: Challenge): Challenge = error("탈퇴 경로는 챌린지를 저장하지 않는다")
     override fun saveAndFlush(challenge: Challenge): Challenge = error("탈퇴 경로는 챌린지를 저장하지 않는다")

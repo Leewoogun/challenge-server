@@ -71,11 +71,15 @@ class ChallengeCommandService(
      * 친구에게 챌린지를 신청한다. `PENDING` row 1건을 만든다.
      *
      * 검증 순서는 **싼 것 → 비싼 것**: 본인 여부(무비용) → 길이(무비용) → 서명·마감 날짜(무비용) →
-     * 상대 존재(1 쿼리) → 친구 여부(1 쿼리) → 중복(1 쿼리). 앞에서 걸리면 뒤 쿼리를 아예 안 친다.
+     * 상대 존재(1 쿼리) → 친구 여부(1 쿼리). 앞에서 걸리면 뒤 쿼리를 아예 안 친다.
+     *
+     * 🔴 **중복 검사가 없다** — 같은 친구·같은 마감일로 여러 판을 걸 수 있다(결정 G12, 2026-11-17 사용자:
+     * *"친구랑 챌린지 여러 개 할 수도 있잖아. 마감일은 같고"*). 상대가 나에게 건 PENDING 이 있어도 막지
+     * 않는다. DB 쪽 방어선(`uq_challenges_active_pair_date`)도 V15 에서 함께 지웠다 (group-challenge-schema).
      *
      * @param challengeDate 마감 날짜 원문(`yyyy-MM-dd`). 파싱도 여기서 한다 — [parseSelectableDate].
      *
-     * `opponent_mission` 은 null 로 INSERT 된다 — 상대가 수락하며 채운다 (V5 마이그레이션 선행).
+     * 상대의 미션(OPPONENT 참가자 행 `mission`)은 null 로 INSERT 된다 — 상대가 수락하며 채운다 (V5 의미, V15 자리).
      */
     @Transactional
     fun create(
@@ -95,7 +99,7 @@ class ChallengeCommandService(
         // 서명 검증은 DB 를 치기 전에 — 입력 문제로 거부될 요청에 쿼리 비용을 쓰지 않는다.
         SignatureValidator.validate(signature)
 
-        // 🔴 `now` 는 여기서 한 번만 읽는다 — 범위 판정·환산·중복 검사·createdAt 이 같은 순간을 본다.
+        // 🔴 `now` 는 여기서 한 번만 읽는다 — 범위 판정·환산·createdAt 이 같은 순간을 본다.
         val now: LocalDateTime = nowKst()
         val schedule: ChallengeSchedule = KstDeadlineCalculator.scheduleFor(parseSelectableDate(challengeDate, now))
 
@@ -109,9 +113,6 @@ class ChallengeCommandService(
         if (!isFriend(me, opponentId)) {
             throw SnackbarException(MSG_NOT_FRIEND)
         }
-
-        // 사전 검사 — 양방향. 상대가 나에게 이미 건 경우도 중복이다.
-        rejectIfDuplicated(me = me, opponentId = opponentId, schedule = schedule)
 
         val toInsert = Challenge(
             id = null,
@@ -130,14 +131,7 @@ class ChallengeCommandService(
             forfeitedBy = null,
         )
 
-        // 사전 검사 통과 후에도 동시 INSERT race 가 남는다 — READ COMMITTED 에서 상대 트랜잭션의
-        // 미커밋 row 는 보이지 않기 때문. V5 의 부분 유니크 인덱스(uq_challenges_active_pair_date)가
-        // 최종 방어선이고, saveAndFlush 로 즉시 flush 해야 그 위반이 이 catch 안에서 잡힌다.
-        val created = try {
-            challengeRepository.saveAndFlush(toInsert)
-        } catch (e: DataIntegrityViolationException) {
-            throw SnackbarException(MSG_DUPLICATE_OWN)
-        }
+        val created = challengeRepository.saveAndFlush(toInsert)
 
         // 🔴 계약서를 같은 트랜잭션에서 만든다 — 챌린저 서명만 채우고 isFinalized=false.
         // 챌린지는 있는데 계약서가 없는 상태가 생기면 상대가 맹세 화면에서 볼 게 없다.
@@ -194,7 +188,7 @@ class ChallengeCommandService(
      * 받은 도전장을 수락하고 본인 미션을 입력한다.
      *
      * **단일 트랜잭션**으로 두 가지가 함께 일어난다:
-     * 1. `challenges` UPDATE — `status = IN_PROGRESS`, `opponent_mission = 입력값`
+     * 1. `challenges` UPDATE — `status = IN_PROGRESS` / OPPONENT 참가자 행 `mission = 입력값` (V15)
      * 2. `verifications` INSERT 2건 — challenger / opponent 각각 `PENDING`
      *
      * `CONTRACT_SIGNING` 을 건너뛰고 바로 `IN_PROGRESS` 로 가는 것은 spec 스코프 결정 5.
@@ -275,8 +269,6 @@ class ChallengeCommandService(
     /**
      * 받은 도전장을 거절한다. `REJECTED` 로 UPDATE — row 는 보존한다.
      *
-     * 거절된 챌린지는 `challenge_date` 중복 검사 대상(PENDING/IN_PROGRESS)에서 빠지므로,
-     * 같은 날 같은 상대에게 다시 도전할 수 있다.
      */
     @Transactional
     fun reject(me: Long, challengeId: Long): Challenge {
@@ -375,28 +367,6 @@ class ChallengeCommandService(
         return date
     }
 
-    /**
-     * 양방향 중복 검사. 걸리면 **방향에 따라 다른 문구**로 던진다.
-     *
-     * 상대가 나에게 건 PENDING 때문에 막힌 경우 "진행 중인 챌린지가 있어요" 라고 하면,
-     * 사용자가 홈의 진행 중 목록을 봐도 아무것도 없어 혼란스럽다 (PENDING 은 `/challenges/active` 에 안 잡힌다).
-     * 그래서 이 경우만 "받은 도전장을 확인해보세요" 로 안내한다 (2026-07-28 mobile-dev 요청).
-     */
-    private fun rejectIfDuplicated(me: Long, opponentId: Long, schedule: ChallengeSchedule) {
-        val conflicts = challengeRepository.findConflicting(
-            userA = me,
-            userB = opponentId,
-            challengeDate = schedule.challengeDate,
-            statuses = CONFLICTING_STATUSES,
-        )
-        if (conflicts.isEmpty()) return
-
-        val reversePending = conflicts.any {
-            it.challengerId == opponentId && it.status == ChallengeStatus.PENDING
-        }
-        throw SnackbarException(if (reversePending) MSG_DUPLICATE_REVERSE else MSG_DUPLICATE_OWN)
-    }
-
     /** `friendships` 에 어느 방향이든 ACCEPTED row 가 있으면 친구. */
     private fun isFriend(me: Long, opponentId: Long): Boolean =
         friendshipRepository.findBetween(me, opponentId)
@@ -465,10 +435,6 @@ class ChallengeCommandService(
         /** 미션 / 내기 최대 길이 (trim 후). api-contract 확정값. */
         const val MAX_TEXT_LENGTH = 100
 
-        /** "살아있는" 챌린지 — 이 상태의 챌린지가 있으면 같은 쌍·같은 날짜로 새로 못 건다. */
-        private val CONFLICTING_STATUSES: Set<ChallengeStatus> =
-            setOf(ChallengeStatus.PENDING, ChallengeStatus.IN_PROGRESS)
-
         // ── 사용자 노출 문구 (api-contract 확정. 변경 시 계약 + 슬라이스 테스트 동시 수정) ──
         const val MSG_SELF_CHALLENGE = "자기 자신에게는 챌린지를 걸 수 없어요"
         const val MSG_MISSION_LENGTH = "미션은 1자 이상 100자 이하로 입력해주세요"
@@ -476,8 +442,6 @@ class ChallengeCommandService(
         const val MSG_OPPONENT_NOT_FOUND = "상대를 찾을 수 없어요"
         const val MSG_NOT_FRIEND = "친구에게만 챌린지를 걸 수 있어요"
         const val MSG_DATE_OUT_OF_RANGE = "오늘부터 3개월 안의 날짜를 골라주세요"
-        const val MSG_DUPLICATE_OWN = "이 날짜에 이 친구와 이미 챌린지가 있어요"
-        const val MSG_DUPLICATE_REVERSE = "이 친구가 이미 도전장을 보냈어요. 받은 도전장을 확인해보세요"
         const val MSG_NOT_FOUND = "챌린지를 찾을 수 없어요"
         const val MSG_ALREADY_HANDLED = "이미 처리된 챌린지예요"
         const val MSG_EXPIRED = "마감이 지난 챌린지예요"

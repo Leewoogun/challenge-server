@@ -26,8 +26,8 @@ import java.time.LocalDateTime
 interface FriendChallengeRepository {
 
     /**
-     * 두 사람 사이 `COMPLETED` 를 `(challenger_id, result)` 로 GROUP BY 한 건수. 기권 건 포함
-     * (기권도 `COMPLETED` + `result`). 0건이면 빈 목록.
+     * 두 사람 사이 `COMPLETED` 를 `(신청자, 신청자 outcome)` 으로 GROUP BY 한 건수 — 역할 기준 `result` 는
+     * 신청자 outcome 에서 되돌린다(V15). 기권 건 포함(기권도 `COMPLETED` + 결과). 0건이면 빈 목록.
      */
     fun countCompletedResults(me: Long, friendId: Long): List<CompletedResultCount>
 

@@ -46,7 +46,7 @@ import com.lwg.challenge.core.time.KstTime
  *
  * 시각은 `Clock.fixed` 로 고정 — 자정 경계·마감 경과 분기를 결정적으로 재현하기 위함.
  *
- * 커버 범위: KST 자정 환산 반영, 양방향 중복 판정(+메시지 분기), 권한, 상태, 마감, 길이/trim,
+ * 커버 범위: KST 자정 환산 반영, 중복 허용(G12), 권한, 상태, 마감, 길이/trim,
  * 수락 시 verifications 2건 생성, 취소 물리 삭제.
  */
 class ChallengeCommandServiceTest {
@@ -258,34 +258,32 @@ class ChallengeCommandServiceTest {
         assertEquals(100, created.challengerMission.length)
     }
 
-    // ─── create: 중복 판정 (양방향) ───────────────────────────────
+    // ─── create: 중복 제한 없음 (결정 G12, group-challenge-schema) ─────
 
     @Test
-    fun `create - 내가 건 PENDING 이 있으면 중복이다`() {
+    fun `create - G12 같은 친구·같은 마감일로 두 번 걸어도 둘 다 생성된다`() {
         seedUsersAndFriendship()
         service().createSigned(me, friend, "운동", "커피", TODAY)
 
-        val e = assertThrows<BusinessException> {
-            service().createSigned(me, friend, "독서", "밥 사기", TODAY)
-        }
-        assertEquals(ChallengeCommandService.MSG_DUPLICATE_OWN, e.message)
+        val second = service().createSigned(me, friend, "독서", "밥 사기", TODAY)
+
+        assertEquals(ChallengeStatus.PENDING, second.status)
+        assertEquals(2, challenges.all().size)
     }
 
     @Test
-    fun `create - 상대가 나에게 건 PENDING 도 중복이고 문구가 다르다`() {
+    fun `create - G12 상대가 나에게 건 PENDING 이 같은 날 있어도 생성된다`() {
         seedUsersAndFriendship()
-        // 상대가 나에게 먼저 걸었다.
         service().createSigned(friend, me, "운동", "커피", TODAY)
 
-        val e = assertThrows<BusinessException> {
-            service().createSigned(me, friend, "독서", "밥 사기", TODAY)
-        }
-        // "진행 중" 이라고 하면 홈에서 아무것도 안 보여 혼란스럽다 → 받은 도전장으로 안내.
-        assertEquals(ChallengeCommandService.MSG_DUPLICATE_REVERSE, e.message)
+        val mine = service().createSigned(me, friend, "독서", "밥 사기", TODAY)
+
+        assertEquals(me, mine.challengerId)
+        assertEquals(2, challenges.all().size)
     }
 
     @Test
-    fun `create - IN_PROGRESS 챌린지가 있으면 방향과 무관하게 중복이다`() {
+    fun `create - G12 같은 날 IN_PROGRESS 챌린지가 있어도 생성된다`() {
         seedUsersAndFriendship()
         challenges.put(
             challenge(
@@ -297,11 +295,9 @@ class ChallengeCommandServiceTest {
             ),
         )
 
-        val e = assertThrows<BusinessException> {
-            service().createSigned(me, friend, "독서", "밥 사기", TODAY)
-        }
-        // IN_PROGRESS 는 역방향이어도 PENDING 이 아니므로 "받은 도전장" 안내가 아니다.
-        assertEquals(ChallengeCommandService.MSG_DUPLICATE_OWN, e.message)
+        val created = service().createSigned(me, friend, "독서", "밥 사기", TODAY)
+
+        assertEquals(ChallengeStatus.PENDING, created.status)
     }
 
     @Test
@@ -351,27 +347,6 @@ class ChallengeCommandServiceTest {
         val second = service().createSigned(me, friend2, "독서", "밥 사기", TODAY)
 
         assertEquals(ChallengeStatus.PENDING, second.status)
-        assertEquals(2, challenges.all().size)
-    }
-
-    @Test
-    fun `create - 중복 문구는 날짜 중립이다`() {
-        // 먼 날짜로도 중복이 나므로 "오늘은" 으로 시작하면 거짓말이 된다 (challenge-deadline-date 계약 §1).
-        assertEquals("이 날짜에 이 친구와 이미 챌린지가 있어요", ChallengeCommandService.MSG_DUPLICATE_OWN)
-    }
-
-    @Test
-    fun `create - 3개월 뒤 같은 날짜로 두 번 걸면 중복이고, 하루라도 다르면 생성된다`() {
-        seedUsersAndFriendship()
-        service().createSigned(me, friend, "운동", "커피", "2026-10-28")
-
-        val e = assertThrows<BusinessException> {
-            service().createSigned(me, friend, "독서", "밥 사기", "2026-10-28")
-        }
-        assertEquals("이 날짜에 이 친구와 이미 챌린지가 있어요", e.message)
-
-        val other = service().createSigned(me, friend, "독서", "밥 사기", "2026-10-27")
-        assertEquals(LocalDate.of(2026, 10, 27), other.challengeDate)
         assertEquals(2, challenges.all().size)
     }
 
@@ -1075,17 +1050,6 @@ private class FakeChallengeRepository : ChallengeRepository {
         ids: Collection<Long>,
         now: LocalDateTime,
     ): Set<Long> = error("커맨드 경로는 알림용 응답 대기 판정을 하지 않는다")
-
-    override fun findConflicting(
-        userA: Long,
-        userB: Long,
-        challengeDate: LocalDate,
-        statuses: Collection<ChallengeStatus>,
-    ): List<Challenge> = store.values.filter {
-        val samePair = (it.challengerId == userA && it.opponentId == userB) ||
-            (it.challengerId == userB && it.opponentId == userA)
-        samePair && it.challengeDate == challengeDate && it.status in statuses
-    }
 
     override fun save(challenge: Challenge): Challenge {
         val id = challenge.id ?: nextId++

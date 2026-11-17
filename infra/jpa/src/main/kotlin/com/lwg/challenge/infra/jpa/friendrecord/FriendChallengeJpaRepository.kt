@@ -15,23 +15,29 @@ import java.time.LocalDateTime
  * 왜 따로 두는지는 `FriendChallengeRepository` KDoc.
  *
  * 🔴 **네 쿼리의 두 사람 조건이 같아야 한다** — 스코어와 목록의 불변식이 이 조건의 동일성에 서 있다.
+ * 조건은 *"두 사람이 모두 참가자인 챌린지"* 다(V15, group-challenge-schema). ①에서는 참가자가 2명뿐이라
+ * 옛 양방향 OR 와 같은 집합이다.
  * `status` 는 `ChallengeJpaRepository` 와 같은 이유로 리터럴이다(파라미터로 열면 조용히 빈 결과가 된다).
  */
 interface FriendChallengeJpaRepository : Repository<ChallengeEntity, Long> {
 
     /**
-     * 반환 컬럼: challenger_id(Long), result(String), count(Long).
+     * 반환 컬럼: 신청자 user_id(Long), 신청자 outcome(String), count(Long).
      *
+     * 역할 기준 결과는 V15 이후 저장되지 않는다 — **신청자 행의 outcome** 을 집계하고, 구현체가
+     * `ChallengeVerdict.resultOf` 로 `CompletedResultCount.result` 를 되돌린다.
      * 관점 환산(`CASE WHEN ... THEN 'WIN'`)을 SQL 에 쓰지 않는다 — `CompletedResultCount` KDoc.
      */
     @Query(
         """
-        SELECT c.challengerId, c.result, COUNT(c)
-          FROM ChallengeEntity c
-         WHERE ((c.challengerId = :me AND c.opponentId = :friendId)
-             OR (c.challengerId = :friendId AND c.opponentId = :me))
+        SELECT ch.userId, ch.outcome, COUNT(c)
+          FROM ChallengeEntity c, ChallengeParticipantEntity ch
+         WHERE c.id IN (SELECT p.challengeId FROM ChallengeParticipantEntity p WHERE p.userId = :me)
+           AND c.id IN (SELECT p.challengeId FROM ChallengeParticipantEntity p WHERE p.userId = :friendId)
+           AND ch.challengeId = c.id
+           AND ch.role = 'CHALLENGER'
            AND c.status = 'COMPLETED'
-         GROUP BY c.challengerId, c.result
+         GROUP BY ch.userId, ch.outcome
         """,
     )
     fun countCompletedResults(
@@ -44,8 +50,8 @@ interface FriendChallengeJpaRepository : Repository<ChallengeEntity, Long> {
         """
         SELECT c
           FROM ChallengeEntity c
-         WHERE ((c.challengerId = :me AND c.opponentId = :friendId)
-             OR (c.challengerId = :friendId AND c.opponentId = :me))
+         WHERE c.id IN (SELECT p.challengeId FROM ChallengeParticipantEntity p WHERE p.userId = :me)
+           AND c.id IN (SELECT p.challengeId FROM ChallengeParticipantEntity p WHERE p.userId = :friendId)
            AND ((c.status = 'PENDING' AND c.deadline > :now) OR c.status = 'IN_PROGRESS')
          ORDER BY c.deadline ASC, c.id ASC
         """,
@@ -66,8 +72,8 @@ interface FriendChallengeJpaRepository : Repository<ChallengeEntity, Long> {
         """
         SELECT c
           FROM ChallengeEntity c
-         WHERE ((c.challengerId = :me AND c.opponentId = :friendId)
-             OR (c.challengerId = :friendId AND c.opponentId = :me))
+         WHERE c.id IN (SELECT p.challengeId FROM ChallengeParticipantEntity p WHERE p.userId = :me)
+           AND c.id IN (SELECT p.challengeId FROM ChallengeParticipantEntity p WHERE p.userId = :friendId)
            AND c.status = 'COMPLETED'
          ORDER BY c.id DESC
         """,
@@ -86,8 +92,8 @@ interface FriendChallengeJpaRepository : Repository<ChallengeEntity, Long> {
         """
         SELECT c
           FROM ChallengeEntity c
-         WHERE ((c.challengerId = :me AND c.opponentId = :friendId)
-             OR (c.challengerId = :friendId AND c.opponentId = :me))
+         WHERE c.id IN (SELECT p.challengeId FROM ChallengeParticipantEntity p WHERE p.userId = :me)
+           AND c.id IN (SELECT p.challengeId FROM ChallengeParticipantEntity p WHERE p.userId = :friendId)
            AND c.status = 'COMPLETED'
            AND c.id <= :nextChallengeId
          ORDER BY c.id DESC

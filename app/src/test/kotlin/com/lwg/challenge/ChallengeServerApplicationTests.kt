@@ -3,10 +3,10 @@ package com.lwg.challenge
 import com.lwg.challenge.infra.external.kakao.KakaoOAuthClient
 import com.lwg.challenge.infra.jpa.auth.UserJpaRepository
 import com.lwg.challenge.infra.jpa.challenge.ChallengeJpaRepository
+import com.lwg.challenge.infra.jpa.challenge.ChallengeParticipantJpaRepository
 import com.lwg.challenge.infra.jpa.contract.ContractJpaRepository
 import com.lwg.challenge.infra.jpa.friend.FriendshipJpaRepository
 import com.lwg.challenge.infra.jpa.friendrecord.FriendChallengeJpaRepository
-import com.lwg.challenge.infra.jpa.friendrecord.FriendRecordJpaRepository
 import com.lwg.challenge.infra.jpa.notification.NotificationJpaRepository
 import com.lwg.challenge.infra.jpa.ranking.LoserRankingJpaRepository
 import com.lwg.challenge.infra.jpa.userrecord.UserRecordJpaRepository
@@ -65,9 +65,10 @@ class ChallengeServerApplicationTests {
     @MockitoBean
     lateinit var notificationRepository: NotificationJpaRepository
 
-    // challenge-result (T-B3) — FriendRecordRepositoryImpl / ChallengeJudgementService 의존성 충족용.
+    // group-challenge-schema — 참가자 행. ChallengeRepositoryImpl / ContractRepositoryImpl /
+    // FriendChallengeRepositoryImpl 의존성 충족용. (friend_records 는 V15 에서 테이블째 삭제됐다)
     @MockitoBean
-    lateinit var friendRecordRepository: FriendRecordJpaRepository
+    lateinit var challengeParticipantRepository: ChallengeParticipantJpaRepository
 
     // loser-ranking (T-B1) — LoserRankingRepositoryImpl / RankingService 의존성 충족용.
     @MockitoBean

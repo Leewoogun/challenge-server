@@ -30,10 +30,10 @@ import java.time.LocalDateTime
  * | `users` 개인정보 | 익명화 (`UserRepository.anonymizeForWithdrawal`) |
  * | 카카오 연결 | unlink ([KakaoUnlinkPort]) |
  * | `friendships` | 물리 삭제 |
- * | 탈퇴자가 **보낸**(challenger) `PENDING` 챌린지 | 🔴 물리 삭제 (T-B4) |
+ * | 탈퇴자가 **보낸**(challenger) `PENDING` 챌린지 | 🔴 물리 삭제 (T-B4) — 계약서·참가자 행 포함 (group-challenge-schema) |
  * | 탈퇴자가 **받은**(opponent) `PENDING` 챌린지 | 그대로 둔다 — 수락될 수 없어 자연 만료 |
  * | `notifications` (수신함) | 🔴 물리 삭제 (T-B4) |
- * | `COMPLETED`/`IN_PROGRESS` 챌린지·계약서·서명·결과·`user_stats`·`friend_records`·`taunt_messages` | 🔴 보존 |
+ * | `COMPLETED`/`IN_PROGRESS` 챌린지·계약서·서명·결과·`user_stats`·`taunt_messages` | 🔴 보존 (`friend_records` 는 V15 에서 테이블째 삭제) |
  * | `verifications` **row** | 🔴 보존 (`status`/`verified_at` 그대로) |
  * | 인증 사진 **파일** + `photo_url`(=key) | 삭제 / NULL |
  *

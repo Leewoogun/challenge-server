@@ -39,7 +39,6 @@ class ChallengeJudgementRunnerTest {
     private val challenges = FakeChallenges()
     private val verifications = FakeVerifications()
     private val userRecords = FakeUserRecords()
-    private val friendRecords = FakeFriendRecords()
 
     /** 2026-08-25 00:05 KST — 배치가 실제로 도는 시각. */
     private val clock = Clock.fixed(Instant.parse("2026-08-24T15:05:00Z"), KstTime.ZONE)
@@ -49,7 +48,6 @@ class ChallengeJudgementRunnerTest {
         challenges,
         verifications,
         userRecords,
-        friendRecords,
         clock,
     )
 
@@ -287,8 +285,6 @@ class ChallengeJudgementRunnerTest {
         assertEquals(1, userRecords.findByUserId(10L)!!.wins)
         assertEquals(1, userRecords.findByUserId(11L)!!.losses)
         assertNull(challenges.all().single { it.id == 2L }.result, "EXPIRED 는 result 가 null 이다")
-        // friend_records 도 판정된 건에서만 2행.
-        assertEquals(2, friendRecords.all().size)
     }
 
     @Test

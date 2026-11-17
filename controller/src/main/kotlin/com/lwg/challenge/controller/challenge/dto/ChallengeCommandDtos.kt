@@ -130,10 +130,10 @@ data class ReceivedChallengeItem(
 )
 
 /**
- * 도전장을 보낸 사람. 받은 도전장은 `opponent_id = :me` 로만 조회되므로 DB 상 challenger 가
+ * 도전장을 보낸 사람. 받은 도전장은 내가 OPPONENT 참가자인 것만 조회되므로 DB 상 challenger 가
  * 항상 **내 시점의 상대**다 — 홈 진행 중 목록의 `opponent` 와 같은 이름으로 맞춘다.
  *
- * [mission] 은 DB 상 `challenges.challenger_mission` 이지만 "상대가 스스로에게 건 미션" 이라
+ * [mission] 은 DB 상 CHALLENGER 참가자 행의 `mission` 이지만 "상대가 스스로에게 건 미션" 이라
  * 화면에서 상대 정보와 한 덩어리로 읽혀 이 안에 둔다.
  */
 @Schema(description = "도전장을 보낸 상대")

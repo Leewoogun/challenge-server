@@ -87,14 +87,23 @@ class ChallengeReceivedPredicateBindingTest {
 
     @Test
     fun `두 쿼리 모두 opponent 로 방향을 건다 - 빠지면 내가 보낸 신청까지 받은 것으로 집힌다`() {
-        // native 는 `opponent_id`, JPQL 은 `opponentId` — 표기만 다르고 같은 컬럼이다.
-        // [fold] 가 `_` 제거 + 소문자화로 그 차이를 지운 뒤 하나의 패턴으로 본다.
-        val pattern = Regex("""opponentid\s*=\s*:""")
+        // V15(group-challenge-schema) 이후 방향은 `challenges.opponent_id` 가 아니라 **참가자 행의 역할**이다 —
+        // native 는 `me.role = 'OPPONENT'`, JPQL 은 `p.role = 'OPPONENT'`. 증명하는 것은 그대로다:
+        // 두 술어가 모두 «내가 받은 쪽» 으로 방향을 건다. [fold] 가 소문자화로 표기 차이를 지운다.
+        val pattern = Regex("""role\s*=\s*'opponent'""")
 
         assertBothMatch(
             pattern = pattern,
-            subject = "opponent 조건 (native: opponent_id / JPQL: opponentId)",
+            subject = "opponent 조건 (참가자 role = 'OPPONENT')",
             why = "빠지면 방향이 사라져 내가 «보낸» 신청까지 «받은» 것으로 집힌다",
+            transform = ::fold,
+        )
+        // 옛 `opponent_id = :me` 한 조건이 «방향» 과 «나» 를 함께 걸었다. 지금은 둘로 나뉘었으므로
+        // 그 참가자 행이 **요청자 본인**으로 묶였는지도 따로 본다.
+        assertBothMatch(
+            pattern = Regex("""userid\s*=\s*:"""),
+            subject = "참가자 = 요청자 (native: me.user_id / JPQL: p.userId)",
+            why = "빠지면 남이 받은 신청까지 내 것으로 집힌다",
             transform = ::fold,
         )
     }

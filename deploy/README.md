@@ -82,10 +82,51 @@ docker compose up -d
 
 ## 4. 재배포
 
+🔴 **새 이미지에 마이그레이션(`V*.sql`)이 들어 있으면 먼저 [DB 백업](#4-1-db-백업-마이그레이션이-있는-배포는-필수)을 한다.**
+앱 기동이 곧 Flyway 실행이라 `up -d app` 이 마이그레이션의 실행이다 — 백업은 그 **전**이다.
+
 ```bash
 cd /srv/challenge
 docker compose pull app && docker compose up -d app
 ```
+
+### 4-1. DB 백업 (마이그레이션이 있는 배포는 필수)
+
+운영 DB 에는 실사용 데이터가 있고, 데이터를 옮기는 마이그레이션(예: V15 참가자 구조 전환)이 실패하거나
+결과가 틀렸을 때 **되돌릴 수단은 이 백업뿐이다.** 순서를 바꾸지 마라: 백업 → 확인 → 기동.
+
+```bash
+cd /srv/challenge
+set -a; . ./.env; set +a
+mkdir -p backups
+F=backups/challenge-$(date +%Y%m%d-%H%M).dump
+
+# 1. 백업 — 앱은 아직 옛 이미지로 떠 있어도 된다(pg_dump 는 일관된 스냅샷을 뜬다)
+docker compose exec -T postgres pg_dump -U "$DB_USERNAME" -Fc challenge > "$F"
+
+# 2. 확인 — 크기가 0 이 아니고, 덤프가 읽히고, 핵심 테이블이 들어 있어야 한다. 하나라도 아니면 멈춘다.
+ls -l "$F"
+docker compose exec -T postgres pg_restore --list < "$F" | grep -E "TABLE DATA public (challenges|contracts|users)"
+
+# 3. 그다음에 기동 (위 4. 재배포)
+docker compose pull app && docker compose up -d app
+docker compose logs app | grep -E "Migrating schema|Successfully applied|FlywayException"
+```
+
+**되돌리기.** 마이그레이션은 한 트랜잭션이라 실패하면 DB 는 이전 버전 그대로 남는다(앱만 안 뜬다) —
+그때는 옛 이미지로 돌리면 된다. 🔴 반대로 **마이그레이션이 성공한 뒤에는 옛 이미지가 기동하지 않는다**
+(`ddl-auto=validate` 가 사라진 컬럼을 찾는다). 성공 후 되돌려야 하면 앱을 내리고 백업으로 복원한다:
+
+```bash
+docker compose stop app
+docker compose exec -T postgres psql -U "$DB_USERNAME" -d postgres -c "DROP DATABASE challenge" -c "CREATE DATABASE challenge"
+docker compose exec -T postgres pg_restore -U "$DB_USERNAME" -d challenge < "$F"
+# 옛 이미지 태그로 APP_IMAGE 를 바꾼 뒤
+docker compose up -d app
+```
+
+⚠️ ECR 은 `latest` 하나로 덮어쓰므로, 마이그레이션이 있는 배포 전에는 **현재 이미지에 날짜 태그를 붙여 두어야**
+옛 이미지로 돌아갈 수 있다(수명 주기 정책이 최근 10개만 남긴다).
 
 ## 배포 후 확인
 

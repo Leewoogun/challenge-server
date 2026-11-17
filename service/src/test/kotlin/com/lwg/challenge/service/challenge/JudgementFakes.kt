@@ -4,8 +4,6 @@ import com.lwg.challenge.domain.challenge.Challenge
 import com.lwg.challenge.domain.challenge.ChallengeRepository
 import com.lwg.challenge.domain.challenge.ChallengeStatus
 import com.lwg.challenge.domain.challenge.ReceivedChallenge
-import com.lwg.challenge.domain.friendrecord.FriendRecord
-import com.lwg.challenge.domain.friendrecord.FriendRecordRepository
 import com.lwg.challenge.domain.userrecord.UserRecord
 import com.lwg.challenge.domain.photo.PhotoStorage
 import com.lwg.challenge.domain.userrecord.UserRecordRepository
@@ -112,13 +110,6 @@ internal class FakeChallenges : ChallengeRepository {
         now: LocalDateTime,
     ): Set<Long> = error("판정 배치가 알림용 응답 대기 판정을 시도했다")
 
-    override fun findConflicting(
-        userA: Long,
-        userB: Long,
-        challengeDate: LocalDate,
-        statuses: Collection<ChallengeStatus>,
-    ): List<Challenge> = emptyList()
-
     override fun save(challenge: Challenge): Challenge {
         saveCount++
         put(challenge)
@@ -184,22 +175,6 @@ internal class FakeUserRecords : UserRecordRepository {
     override fun save(record: UserRecord): UserRecord {
         store[record.userId] = record
         return record
-    }
-}
-
-internal class FakeFriendRecords : FriendRecordRepository {
-    private val store = LinkedHashMap<Pair<Long, Long>, FriendRecord>()
-    private var nextId = 1L
-
-    fun all(): List<FriendRecord> = store.values.toList()
-
-    override fun findByUserIdAndFriendId(userId: Long, friendId: Long): FriendRecord? = store[userId to friendId]
-
-    override fun save(record: FriendRecord): FriendRecord {
-        // BIGSERIAL 흉내 — 방향(user_id, friend_id)이 키다. UNIQUE 제약 위반은 재현하지 않는다.
-        val saved = record.copy(id = record.id ?: nextId++)
-        store[saved.userId to saved.friendId] = saved
-        return saved
     }
 }
 

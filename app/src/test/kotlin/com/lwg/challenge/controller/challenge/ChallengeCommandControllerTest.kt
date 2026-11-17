@@ -134,21 +134,6 @@ class ChallengeCommandControllerTest {
     }
 
     @Test
-    fun `create - 역방향 중복은 받은 도전장으로 안내하는 문구다`() {
-        Mockito.`when`(
-            challengeCommandService.create(meId, 7L, "운동", "커피", "2026-07-28", SIG),
-        ).thenThrow(SnackbarException(ChallengeCommandService.MSG_DUPLICATE_REVERSE))
-
-        mockMvc.perform(
-            post("/api/v1/challenges")
-                .contentType(MediaType.APPLICATION_JSON)
-                .content("""{"opponentId":7,"myMission":"운동","betContent":"커피","challengeDate":"2026-07-28","signature":"{\"v\":1,\"g\":1000,\"s\":[[100,200,110,210]]}"}"""),
-        )
-            .andExpect(status().isOk)
-            .andExpect(jsonPath("$.message").value("이 친구가 이미 도전장을 보냈어요. 받은 도전장을 확인해보세요"))
-    }
-
-    @Test
     fun `create - 미션 101자는 bean validation 이 code 700 으로 막는다`() {
         val tooLong = "가".repeat(101)
 

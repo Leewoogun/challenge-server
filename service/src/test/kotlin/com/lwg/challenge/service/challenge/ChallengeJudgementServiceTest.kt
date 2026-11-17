@@ -4,7 +4,6 @@ import com.lwg.challenge.core.time.KstTime
 import com.lwg.challenge.domain.challenge.Challenge
 import com.lwg.challenge.domain.challenge.ChallengeResult
 import com.lwg.challenge.domain.challenge.ChallengeStatus
-import com.lwg.challenge.domain.friendrecord.FriendRecord
 import com.lwg.challenge.domain.userrecord.UserRecord
 import com.lwg.challenge.domain.verification.Verification
 import com.lwg.challenge.domain.verification.VerificationStatus
@@ -27,7 +26,6 @@ import java.time.LocalDateTime
  * - §3.1 판정 규칙표 4행이 상태·result·completedAt 까지 정확히 반영된다
  * - §3.1 미인증 측 verification 이 `PENDING → FAILED` 로 전이한다 (**row 가 없으면 만들지 않는다**)
  * - §3.3 `user_stats` 가 양측 갱신되고 streak 이 연승 규칙을 따른다
- * - §3.4 `friend_records` 가 **방향 있는 2행**으로 갱신된다
  * - §3.2 멱등 — 이미 처리된 챌린지는 전적을 두 번 세지 않는다
  * - §3.1 `EXPIRED` 는 판정이 아니다 — result 도 전적도 건드리지 않는다
  *
@@ -44,7 +42,6 @@ class ChallengeJudgementServiceTest {
     private val challenges = FakeChallenges()
     private val verifications = FakeVerifications()
     private val userRecords = FakeUserRecords()
-    private val friendRecords = FakeFriendRecords()
 
     /** 마감(2026-08-25 00:00 KST) 5분 뒤 = 배치가 실제로 도는 시각. */
     private val clock = Clock.fixed(Instant.parse("2026-08-24T15:05:00Z"), KstTime.ZONE)
@@ -54,7 +51,6 @@ class ChallengeJudgementServiceTest {
         challenges,
         verifications,
         userRecords,
-        friendRecords,
         clock,
     )
 
@@ -236,64 +232,6 @@ class ChallengeJudgementServiceTest {
         assertEquals(savesBefore, verifications.saveCount, "FAILED → FAILED 는 불필요한 UPDATE 다")
     }
 
-    // ─── friend_records (계약 §3.4) ─────────────────────────────
-
-    /** 🔴 챌린지 1건이 **방향 있는 2행**을 만든다. 한 행만 쓰면 반대 관점 조회가 뒤집힌다. */
-    @Test
-    fun `판정은 friend_records 를 양방향 2행으로 갱신한다`() {
-        seedVerification(CHALLENGER, VerificationStatus.VERIFIED)
-        seedVerification(OPPONENT, VerificationStatus.PENDING)
-
-        service.judge(CHALLENGE_ID)
-
-        assertEquals(2, friendRecords.all().size)
-
-        val forward = friendRecords.findByUserIdAndFriendId(CHALLENGER, OPPONENT)!!
-        assertEquals(1, forward.wins, "챌린저 → 상대 방향에는 챌린저의 승이 쌓인다")
-        assertEquals(0, forward.losses)
-
-        val backward = friendRecords.findByUserIdAndFriendId(OPPONENT, CHALLENGER)!!
-        assertEquals(0, backward.wins)
-        assertEquals(1, backward.losses, "상대 → 챌린저 방향에는 상대의 패가 쌓인다")
-    }
-
-    @Test
-    fun `무승부는 friend_records 양쪽 draws 를 올린다`() {
-        seedVerification(CHALLENGER, VerificationStatus.VERIFIED)
-        seedVerification(OPPONENT, VerificationStatus.VERIFIED)
-
-        service.judge(CHALLENGE_ID)
-
-        assertEquals(1, friendRecords.findByUserIdAndFriendId(CHALLENGER, OPPONENT)!!.draws)
-        assertEquals(1, friendRecords.findByUserIdAndFriendId(OPPONENT, CHALLENGER)!!.draws)
-    }
-
-    /**
-     * 🔴 기존 행이 있으면 **그 위에 누적**해야 한다. 새 행을 INSERT 하면
-     * `uq_friend_records_user_friend` 에 걸려 판정 트랜잭션 전체가 롤백된다.
-     */
-    @Test
-    fun `이미 있는 friend_records 행 위에 누적한다`() {
-        friendRecords.save(
-            FriendRecord(
-                id = 42L,
-                userId = CHALLENGER,
-                friendId = OPPONENT,
-                wins = 3,
-                losses = 1,
-                draws = 0,
-            ),
-        )
-        seedVerification(CHALLENGER, VerificationStatus.VERIFIED)
-
-        service.judge(CHALLENGE_ID)
-
-        val forward = friendRecords.findByUserIdAndFriendId(CHALLENGER, OPPONENT)!!
-        assertEquals(4, forward.wins, "기존 3승 위에 쌓여야 한다")
-        assertEquals(1, forward.losses)
-        assertEquals(42L, forward.id, "id 를 잃으면 새 행 INSERT 가 되어 UNIQUE 제약에 걸린다")
-    }
-
     /** `user_stats` 도 같은 규칙 — 기존 전적 위에 누적된다. */
     @Test
     fun `이미 있는 user_stats 위에 누적한다`() {
@@ -342,7 +280,6 @@ class ChallengeJudgementServiceTest {
 
         assertEquals(0, challenges.saveCount, "저장 호출이 0 건이어야 한다")
         assertTrue(userRecords.all().isEmpty(), "전적이 한 줄도 생기면 안 된다")
-        assertTrue(friendRecords.all().isEmpty())
         assertEquals(ChallengeResult.DRAW, judged().result, "기존 result 가 덮이면 안 된다")
     }
 
@@ -371,7 +308,7 @@ class ChallengeJudgementServiceTest {
 
     /**
      * 🔴 계약서가 체결된 적이 없으므로 승부가 성립하지 않았다. `result` 는 null 로 남고
-     * **전적도 `friend_records` 도 갱신하지 않는다** — 여기서 집계하면 도전장을 받고 무시당한
+     * **전적을 갱신하지 않는다** — 여기서 집계하면 도전장을 받고 무시당한
      * 사람의 패배 수가 올라간다.
      */
     @Test
@@ -385,7 +322,6 @@ class ChallengeJudgementServiceTest {
         assertNull(expired.result, "EXPIRED 는 판정이 아니다 — result 는 null 로 남는다")
         assertNull(expired.completedAt, "completedAt 도 건드리지 않는다")
         assertTrue(userRecords.all().isEmpty(), "user_stats 저장 호출이 0 건이어야 한다")
-        assertTrue(friendRecords.all().isEmpty(), "friend_records 저장 호출이 0 건이어야 한다")
     }
 
     @Test

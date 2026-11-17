@@ -3,13 +3,14 @@ package com.lwg.challenge.integration
 import com.lwg.challenge.core.auth.JwtTokenProvider
 import com.lwg.challenge.core.challenge.KstDeadlineCalculator
 import com.lwg.challenge.core.time.KstTime
+import com.lwg.challenge.domain.challenge.Challenge
+import com.lwg.challenge.domain.challenge.ChallengeRepository
 import com.lwg.challenge.domain.challenge.ChallengeStatus
 import com.lwg.challenge.domain.common.ResponseCode
 import com.lwg.challenge.domain.friend.FriendshipStatus
 import com.lwg.challenge.domain.user.UserStatus
 import com.lwg.challenge.domain.verification.VerificationStatus
 import com.lwg.challenge.infra.entity.auth.UserEntity
-import com.lwg.challenge.infra.entity.challenge.ChallengeEntity
 import com.lwg.challenge.infra.entity.friend.FriendshipEntity
 import com.lwg.challenge.infra.jpa.auth.UserJpaRepository
 import com.lwg.challenge.infra.jpa.challenge.ChallengeJpaRepository
@@ -18,7 +19,6 @@ import com.lwg.challenge.infra.jpa.verification.VerificationJpaRepository
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
-import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeAll
@@ -78,6 +78,11 @@ class ChallengeCreateIntegrationTest {
 
     @Autowired
     lateinit var challengeJpaRepository: ChallengeJpaRepository
+
+    // group-challenge-schema — 두 사람(신청자/상대)과 미션은 참가자 행에 있어 엔티티로는 못 읽는다.
+    // 도메인 저장소가 그 N=2 투영을 준다. 시드도 이걸로 넣는다(참가자 행까지 한 번에).
+    @Autowired
+    lateinit var challengeRepository: ChallengeRepository
 
     @Autowired
     lateinit var friendshipJpaRepository: FriendshipJpaRepository
@@ -148,7 +153,9 @@ class ChallengeCreateIntegrationTest {
         //    나중에 추가된 테이블이 목록에서 빠지면 challenges 삭제가 FK 위반으로 실패하고, 남은 users 가
         //    다음 테스트에서 kakao_id 중복으로 연쇄 실패했다. CASCADE 는 users 를 참조하는 테이블을
         //    재귀적으로 함께 비우므로 테이블이 늘어나도 이 정리는 깨지지 않는다.
-        jdbcTemplate.execute("TRUNCATE TABLE users CASCADE")
+        // group-challenge-schema — V15 이후 challenges 는 users 를 직접 참조하지 않아(참가자 행이 참조한다)
+        // users 의 CASCADE 가 challenges 까지 닿지 않는다. 함께 비운다.
+        jdbcTemplate.execute("TRUNCATE TABLE users, challenges CASCADE")
     }
 
     // ─── 1. 신청 ─────────────────────────────────────────────────
@@ -165,11 +172,12 @@ class ChallengeCreateIntegrationTest {
 
         val row = challengeJpaRepository.findAll().single()
         assertEquals(ChallengeStatus.PENDING.name, row.status)
+        val parties = challengeRepository.findById(row.id!!)!!
         // V1 의 NOT NULL 이 남아 있었다면 INSERT 자체가 실패했을 것이다.
-        assertNull(row.opponentMission, "PENDING 챌린지의 opponent_mission 은 NULL 이어야 한다")
-        assertEquals("운동 1시간", row.challengerMission)
-        assertEquals(me.id, row.challengerId)
-        assertEquals(friend.id, row.opponentId)
+        assertNull(parties.opponentMission, "PENDING 챌린지의 opponent_mission 은 NULL 이어야 한다")
+        assertEquals("운동 1시간", parties.challengerMission)
+        assertEquals(me.id, parties.challengerId)
+        assertEquals(friend.id, parties.opponentId)
 
         // KST 환산 — challengeDate 는 KST 오늘, deadline 은 그 날의 KST 자정을 UTC 로 옮긴 값.
         val expectedDate = KstTime.today()
@@ -301,7 +309,7 @@ class ChallengeCreateIntegrationTest {
 
         val row = challengeJpaRepository.findById(challengeId).orElseThrow()
         assertEquals(ChallengeStatus.IN_PROGRESS.name, row.status)
-        assertEquals("책 30페이지 읽기", row.opponentMission)
+        assertEquals("책 30페이지 읽기", challengeRepository.findById(challengeId)!!.opponentMission)
 
         val verifications = verificationJpaRepository.findAllByChallengeIdIn(listOf(challengeId))
         assertEquals(2, verifications.size)
@@ -455,32 +463,65 @@ class ChallengeCreateIntegrationTest {
         assertEquals(1, challengeJpaRepository.findAll().size)
     }
 
-    // ─── 6. 중복 (양방향) ────────────────────────────────────────
+    // ─── 5-1. 탈퇴 — 보낸 PENDING 일괄 삭제 (group-challenge-schema, 의도된 예외 2) ──
+
+    /**
+     * 🔴 회귀 고정. V15 이전에는 `deletePendingSentBy` 가 챌린지 행만 지워서, 신청 시점에 만들어지는
+     * 계약서(soul-oath)의 FK(`contracts_challenge_id_fkey`, ON DELETE 없음)에 걸려 **탈퇴 전체가 롤백**됐다.
+     * 받은 PENDING 은 그대로 남아야 한다(mypage T-B4 정책).
+     */
+    @Test
+    fun `탈퇴 - 보낸 PENDING 이 있어도 탈퇴가 성공하고 그 챌린지의 계약서와 참가자까지 지워진다`() {
+        val (me, friend) = twoFriends()
+        val sent = createAndExtractId(me.id!!, friend.id!!, "운동", "커피", today())
+        val received = createAndExtractId(friend.id!!, me.id!!, "독서", "밥", today())
+
+        mockMvc.perform(
+            MockMvcRequestBuilders.delete("/api/v1/users/me")
+                .header("Authorization", "Bearer ${accessTokenFor(me.id!!)}"),
+        )
+            .andExpect(status().isOk)
+            .andExpect(jsonPath("$.error").value(false))
+
+        assertEquals(listOf(received), challengeJpaRepository.findAll().map { it.id })
+        assertEquals(0, countWhere("contracts", sent))
+        assertEquals(0, countWhere("challenge_participants", sent))
+        assertEquals(1, countWhere("contracts", received), "받은 PENDING 의 계약서는 남는다")
+        assertEquals(2, countWhere("challenge_participants", received))
+    }
+
+    // ─── 6. 중복 제한 없음 (결정 G12, group-challenge-schema) ─────
 
     @Test
-    fun `같은 날 내가 이미 건 챌린지가 있으면 중복이다`() {
+    fun `G12 같은 친구·같은 날짜로 두 번 신청해도 둘 다 성공한다`() {
         val (me, friend) = twoFriends()
         createChallenge(me.id!!, friend.id!!, "운동", "커피", today()).andExpect(status().isOk)
 
         createChallenge(me.id!!, friend.id!!, "독서", "밥 사기", today())
             .andExpect(status().isOk)
-            .andExpect(jsonPath("$.error").value(true))
-            .andExpect(jsonPath("$.message").value("이 날짜에 이 친구와 이미 챌린지가 있어요"))
+            .andExpect(jsonPath("$.error").value(false))
 
-        assertEquals(1, challengeJpaRepository.findAll().size)
+        assertEquals(2, challengeJpaRepository.findAll().size)
     }
 
     @Test
-    fun `상대가 나에게 건 PENDING 도 중복이고 받은 도전장으로 안내한다`() {
+    fun `G12 상대가 나에게 건 PENDING 이 같은 날 있어도 신청이 성공하고 둘 다 받은 도전장에 남는다`() {
         val (me, friend) = twoFriends()
         createChallenge(friend.id!!, me.id!!, "운동", "커피", today()).andExpect(status().isOk)
 
         createChallenge(me.id!!, friend.id!!, "독서", "밥 사기", today())
             .andExpect(status().isOk)
-            .andExpect(jsonPath("$.error").value(true))
-            .andExpect(jsonPath("$.message").value("이 친구가 이미 도전장을 보냈어요. 받은 도전장을 확인해보세요"))
+            .andExpect(jsonPath("$.error").value(false))
 
-        assertEquals(1, challengeJpaRepository.findAll().size)
+        assertEquals(2, challengeJpaRepository.findAll().size)
+        // 방향이 섞이지 않는다 — 각자 상대가 보낸 1건만 받은 도전장에 있다.
+        for (user in listOf(me, friend)) {
+            mockMvc.perform(
+                MockMvcRequestBuilders.get("/api/v1/challenges/received")
+                    .header("Authorization", "Bearer ${accessTokenFor(user.id!!)}"),
+            )
+                .andExpect(jsonPath("$.data.challenges.length()").value(1))
+        }
     }
 
     @Test
@@ -550,51 +591,6 @@ class ChallengeCreateIntegrationTest {
         assertEquals(0, challengeJpaRepository.findAll().size)
     }
 
-    // ─── 7. DB 제약 (V5 부분 유니크 인덱스) ──────────────────────
-
-    @Test
-    fun `부분 유니크 인덱스가 애플리케이션 검사를 우회한 중복 INSERT 도 막는다`() {
-        val (me, friend) = twoFriends()
-        val date = LocalDate.now()
-        seedChallenge(me.id!!, friend.id!!, ChallengeStatus.PENDING, date, endOfDay(date))
-
-        // 서비스 로직을 거치지 않고 JPA 로 직접 반대 방향 중복을 밀어넣는다 —
-        // 동시 요청 race 가 사전 검사를 둘 다 통과한 상황과 같다.
-        val ex = runCatching {
-            challengeJpaRepository.saveAndFlush(
-                ChallengeEntity(
-                    id = null,
-                    challengerId = friend.id!!,
-                    opponentId = me.id!!,
-                    challengerMission = "우회 시도",
-                    opponentMission = null,
-                    betContent = "우회",
-                    challengeDate = date,
-                    deadline = endOfDay(date),
-                    status = ChallengeStatus.PENDING.name,
-                    result = null,
-                    createdAt = KstTime.now(),
-                    completedAt = null,
-                ),
-            )
-        }.exceptionOrNull()
-
-        assertNotNull(ex, "uq_challenges_active_pair_date 가 방향 무관 중복을 막아야 한다")
-        assertEquals(1, challengeJpaRepository.findAll().size)
-    }
-
-    @Test
-    fun `부분 유니크 인덱스는 REJECTED 를 대상으로 하지 않는다`() {
-        val (me, friend) = twoFriends()
-        val date = LocalDate.now()
-        seedChallenge(me.id!!, friend.id!!, ChallengeStatus.REJECTED, date, endOfDay(date))
-
-        // REJECTED 는 인덱스의 WHERE 절 밖이라 같은 쌍·같은 날짜로 여러 건 존재할 수 있어야 한다.
-        seedChallenge(friend.id!!, me.id!!, ChallengeStatus.REJECTED, date, endOfDay(date))
-
-        assertEquals(2, challengeJpaRepository.findAll().size)
-    }
-
     // ─── 8. 미인증 ───────────────────────────────────────────────
 
     @Test
@@ -651,8 +647,8 @@ class ChallengeCreateIntegrationTest {
         status: ChallengeStatus,
         challengeDate: LocalDate,
         deadline: LocalDateTime,
-    ): ChallengeEntity = challengeJpaRepository.save(
-        ChallengeEntity(
+    ): Challenge = challengeRepository.save(
+        Challenge(
             id = null,
             challengerId = challengerId,
             opponentId = opponentId,
@@ -661,12 +657,16 @@ class ChallengeCreateIntegrationTest {
             betContent = "시드 내기",
             challengeDate = challengeDate,
             deadline = deadline,
-            status = status.name,
+            status = status,
             result = null,
             createdAt = KstTime.now(),
             completedAt = null,
+            forfeitedBy = null,
         ),
     )
+
+    private fun countWhere(table: String, challengeId: Long): Int =
+        jdbcTemplate.queryForObject("SELECT COUNT(*) FROM $table WHERE challenge_id = ?", Int::class.java, challengeId)!!
 
     private fun endOfDay(date: LocalDate): LocalDateTime =
         KstDeadlineCalculator.endOfDay(date)
@@ -703,6 +703,7 @@ class ChallengeCreateIntegrationTest {
     ): Long {
         createChallenge(challengerId, opponentId, mission, bet, challengeDate).andExpect(status().isOk)
         return challengeJpaRepository.findAll()
+            .map { challengeRepository.findById(it.id!!)!! }
             .single { it.challengerId == challengerId && it.opponentId == opponentId && it.challengerMission == mission }
             .id!!
     }

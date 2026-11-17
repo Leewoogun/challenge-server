@@ -5,9 +5,6 @@ import com.lwg.challenge.domain.challenge.ChallengeRepository
 import com.lwg.challenge.domain.challenge.ChallengeStatus
 import com.lwg.challenge.domain.challenge.ChallengeVerdict
 import com.lwg.challenge.domain.challenge.Forfeit
-import com.lwg.challenge.domain.challenge.Outcome
-import com.lwg.challenge.domain.friendrecord.FriendRecord
-import com.lwg.challenge.domain.friendrecord.FriendRecordRepository
 import com.lwg.challenge.domain.userrecord.UserRecord
 import com.lwg.challenge.domain.userrecord.UserRecordRepository
 import com.lwg.challenge.domain.userrecord.applying
@@ -52,7 +49,7 @@ import java.time.LocalDateTime
  * ## 🔴 기권도 **이 함수를 탄다** (challenge-forfeit T-B3)
  *
  * 기권은 즉시 확정이지만 판정·`COMPLETED` 전이·전적 집계를 **새로 쓰지 않는다.**
- * [ChallengeForfeitService] 가 `challenges.forfeited_by` 만 기록하고 이 메서드를 그대로 부른다.
+ * [ChallengeForfeitService] 가 기권자(참가자 행의 `forfeited`, V15)만 기록하고 이 메서드를 그대로 부른다.
  * 그래서 기권 경로와 자정 배치 경로가 **같은 코드**이며, 갈릴 수가 없다.
  *
  * 🔴 **기권 전용 집계 함수를 만들지 마라.** 만드는 순간 `ChallengeVerdict` KDoc 이 경계하는
@@ -63,14 +60,13 @@ class ChallengeJudgementService(
     private val challengeRepository: ChallengeRepository,
     private val verificationRepository: VerificationRepository,
     private val userRecordRepository: UserRecordRepository,
-    private val friendRecordRepository: FriendRecordRepository,
     private val clock: Clock,
 ) {
 
     /**
      * `IN_PROGRESS` 챌린지 1건을 판정하고 전적까지 **한 트랜잭션에서** 반영한다.
      *
-     * 상태 전이·verification FAILED 전이·`user_stats`·`friend_records` 가 전부 같은 트랜잭션이라
+     * 상태 전이·verification FAILED 전이·`user_stats` 가 전부 같은 트랜잭션이라
      * 하나라도 터지면 전부 되돌아간다 (계약 §3.3). 부분 반영된 전적은 소급 수정이 불가능하므로
      * 이 원자성이 이 메서드의 존재 이유에 가깝다.
      *
@@ -122,9 +118,8 @@ class ChallengeJudgementService(
         userRecordRepository.save(recordOf(challenge.challengerId).applying(challengerOutcome, now))
         userRecordRepository.save(recordOf(challenge.opponentId).applying(opponentOutcome, now))
 
-        // friend_records — 방향 있는 2행. 각 행에는 **그 행 주인의** outcome 을 넘긴다 (계약 §3.4).
-        saveFriendRecord(challenge.challengerId, challenge.opponentId, challengerOutcome)
-        saveFriendRecord(challenge.opponentId, challenge.challengerId, opponentOutcome)
+        // 🔴 friend_records 는 더 적재하지 않는다 — 테이블째 사라졌다(V15, 결정 G14). 읽는 곳이 0 이었고,
+        //    친구 전적은 원천(참가자 행)에서 집계한다(FriendChallengeRepository).
 
         return true
     }
@@ -134,7 +129,7 @@ class ChallengeJudgementService(
      *
      * ## 🔴 이건 판정이 **아니다**
      *
-     * `result` 는 null 로 남고 `completedAt` 도 건드리지 않으며, **전적도 `friend_records` 도
+     * `result` 는 null 로 남고 `completedAt` 도 건드리지 않으며, **전적을
      * 갱신하지 않는다.** 상대가 수락한 적이 없어 계약서가 체결되지 않았고, 승부가 성립한 적이
      * 없기 때문이다. 여기서 `BOTH_LOSE` 로 집계해 버리면 *"도전장을 받고 무시당한 사람"* 의
      * 패배 수가 올라간다 — 본인은 아무것도 하지 않았는데.
@@ -156,7 +151,7 @@ class ChallengeJudgementService(
     }
 
     /**
-     * `forfeited_by`(userId) 를 [Forfeit] 역할로 환산한다. 기권이 없으면 null.
+     * `forfeitedBy`(userId) 를 [Forfeit] 역할로 환산한다. 기권이 없으면 null.
      *
      * 🔴 **당사자가 아닌 id 가 들어 있으면 터뜨린다.** [ChallengeForfeitService] 가 당사자
      * 검증을 통과한 요청자만 이 컬럼에 쓰므로 정상 경로에서는 도달하지 않는다. 그런 row 가
@@ -173,12 +168,4 @@ class ChallengeJudgementService(
 
     private fun recordOf(userId: Long): UserRecord =
         userRecordRepository.findByUserId(userId) ?: UserRecord.empty(userId)
-
-    private fun saveFriendRecord(userId: Long, friendId: Long, outcome: Outcome) {
-        // 🔴 기존 행을 먼저 조회해야 한다. 못 찾고 새 행을 INSERT 하면
-        //    uq_friend_records_user_friend 에 걸려 판정 트랜잭션 전체가 롤백된다.
-        val current = friendRecordRepository.findByUserIdAndFriendId(userId, friendId)
-            ?: FriendRecord.empty(userId, friendId)
-        friendRecordRepository.save(current.applying(outcome))
-    }
 }

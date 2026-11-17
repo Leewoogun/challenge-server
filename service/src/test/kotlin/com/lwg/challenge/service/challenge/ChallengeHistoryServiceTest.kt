@@ -560,13 +560,6 @@ class ChallengeHistoryServiceTest {
         override fun findDueByStatus(statuses: Collection<ChallengeStatus>, now: LocalDateTime): List<Challenge> =
             emptyList()
 
-        override fun findConflicting(
-            userA: Long,
-            userB: Long,
-            challengeDate: LocalDate,
-            statuses: Collection<ChallengeStatus>,
-        ): List<Challenge> = emptyList()
-
         /** 이 서비스는 read-only 다 — 저장 경로를 타면 그 자체가 버그다. */
         override fun save(challenge: Challenge): Challenge = error("조회 전용 서비스가 저장을 시도했다")
 

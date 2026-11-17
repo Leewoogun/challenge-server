@@ -3,7 +3,8 @@ package com.lwg.challenge.domain.contract
 import java.time.LocalDateTime
 
 /**
- * 영혼의 맹세(계약서) 도메인 모델. `contracts` 테이블과 1:1 (soul-oath).
+ * 영혼의 맹세(계약서) 도메인 모델 (soul-oath). 본문·완결 여부는 `contracts`, **서명은 참가자 행**
+ * (`challenge_participants.signature_data`/`signed_at`, V15)이다 — 두 서명 필드는 그 N=2 투영이다.
  *
  * `challenge_id` 에 UNIQUE 가 걸려 있어 **챌린지당 계약서는 최대 1건**이다.
  *

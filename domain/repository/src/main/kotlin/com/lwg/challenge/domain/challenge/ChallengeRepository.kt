@@ -68,10 +68,13 @@ interface ChallengeRepository {
      * ## 페이지네이션 — **필요가 사라졌다** (2026-08-28 월 단위 개정)
      *
      * 1차(전체 반환)에서는 이 목록이 *"프로젝트 최초의 무한히 자라는 목록"* 이라 페이지네이션
-     * 도입 1순위였다. 월 단위가 되면서 **한 응답의 상한이 한 달치로 고정**됐다 — 같은 상대와는
-     * 하루 한 판이 상한이고([findConflicting] 이 `challenge_date` 로 막는다), 한 달에 담기는
-     * 카드 수는 사실상 유계다. 다른 엔드포인트의 페이지네이션 논의는 그대로 남지만
-     * **보관함은 그 목록에서 빠진다.**
+     * 도입 1순위였다. 월 단위가 되면서 **한 응답의 상한이 한 달치로 고정**됐다. 다른 엔드포인트의
+     * 페이지네이션 논의는 그대로 남지만 **보관함은 그 목록에서 빠진다.**
+     *
+     * ⚠️ 2026-11-17 중복 제한 제거(결정 G12, group-challenge-schema) 이후 *"같은 상대와는 하루 한 판"*
+     * 이라는 상한 근거는 **사라졌다** — 같은 친구·같은 마감일로 여러 판이 가능하다. 한 달치 카드 수는
+     * 이제 사용자 행동에만 묶인다. 월 단위가 여전히 실사용 규모를 담는다고 보고 그대로 두되, 규모 신호가
+     * 오면 이 판단을 다시 연다.
      *
      * @param monthStart 조회 월의 1일 (포함)
      * @param nextMonthStart 다음 달 1일 (**미포함**). 반개구간인 이유는 구현체 KDoc 참조
@@ -127,7 +130,7 @@ interface ChallengeRepository {
      * 취소는 challenger 만 부를 수 있어 요청자가 애초에 한 명이다. 판정 배치는 단일 스레드다.
      *
      * 잠금 없이 두면 이렇게 깨진다 — READ COMMITTED 에서 두 트랜잭션이 **둘 다** `IN_PROGRESS`
-     * 를 읽고 통과한 뒤, 나중 것이 앞 것의 `forfeited_by` 와 `result` 를 **덮어쓰고 전적을
+     * 를 읽고 통과한 뒤, 나중 것이 앞 것의 기권자와 결과를 **덮어쓰고 전적을
      * 한 번 더 올린다.** `total_challenges` 는 소급 정정이 불가능하다.
      *
      * `FOR UPDATE` 로 잠그면 두 번째 트랜잭션은 첫 번째 커밋을 기다렸다가 **갱신된 row 를 다시
@@ -159,7 +162,7 @@ interface ChallengeRepository {
     /**
      * [ids] 중 [opponentId] 가 **아직 응답을 기다리고 있는** 챌린지의 id 집합.
      *
-     * `opponent_id = :opponentId AND id IN :ids AND status = PENDING AND deadline > :now`.
+     * `OPPONENT 참가자가 :opponentId AND id IN :ids AND status = PENDING AND deadline > :now`.
      * 알림 목록의 `referencePending` 산출에 쓴다 — 한 페이지의 `CHALLENGE_REQUEST` 참조 id 를
      * 모아 **한 번에** 묻는다 (`NotificationQueryService` KDoc).
      *
@@ -190,24 +193,6 @@ interface ChallengeRepository {
      * @return [ids] 의 **부분집합**. 하나도 안 걸리면 빈 집합이다.
      */
     fun findPendingReceivedIdsIn(opponentId: Long, ids: Collection<Long>, now: LocalDateTime): Set<Long>
-
-    /**
-     * 두 사용자 사이의 **같은 날짜** 중복 챌린지를 양방향으로 조회한다.
-     *
-     * `((challenger=a AND opponent=b) OR (challenger=b AND opponent=a)) AND challenge_date=? AND status IN ?`
-     *
-     * 1:1 대결 컨셉상 하루 한 판이므로, 내가 걸었든 상대가 걸었든 모두 중복이다
-     * (api-contract 오픈이슈 3 — 2026-07-28 양방향 확정).
-     *
-     * service 가 반환된 row 의 방향/상태를 보고 사용자에게 보여줄 메시지를 분기하므로,
-     * boolean 이 아니라 목록을 돌려준다.
-     */
-    fun findConflicting(
-        userA: Long,
-        userB: Long,
-        challengeDate: LocalDate,
-        statuses: Collection<ChallengeStatus>,
-    ): List<Challenge>
 
     /**
      * `status IN (:statuses) AND deadline <= :now` — **배치 판정 대상 선정** (challenge-result T-B1).
@@ -248,7 +233,10 @@ interface ChallengeRepository {
      */
     fun saveAndFlush(challenge: Challenge): Challenge
 
-    /** row 물리 삭제 — 챌린저의 PENDING 취소에서만 사용. `CANCELED` 상태를 도입하지 않기 위한 선택. */
+    /**
+     * row 물리 삭제 — 챌린저의 PENDING 취소에서만 사용. `CANCELED` 상태를 도입하지 않기 위한 선택.
+     * 참가자 행도 함께 지운다(V15). 계약서는 호출부가 **먼저** 지운다(`ChallengeCommandService.cancel`).
+     */
     fun deleteById(id: Long)
 
     /**
@@ -266,9 +254,16 @@ interface ChallengeRepository {
      *
      * ## 왜 물리 삭제가 안전한가
      *
-     * `PENDING` 에는 계약서·서명·사진·결과가 **하나도 없다.** 보존할 증거가 0 이라 [deleteById]
-     * 로 챌린저가 직접 취소하는 것과 **결과가 정확히 같다** — 이미 존재하는 그 경로를 탈퇴가
+     * `PENDING` 에는 사진·결과가 없고, 계약서는 **신청자 혼자 서명한 미완성본**뿐이다. 챌린저가
+     * 직접 취소할 때도 그 계약서를 지운다(`ChallengeCommandService.cancel`) — 탈퇴는 그 경로를
      * 일괄로 밟는 것뿐이다.
+     *
+     * ## 🔴 계약서 → 참가자 → 챌린지 순으로 **함께** 지운다 (group-challenge-schema, 의도된 예외 2)
+     *
+     * 이 KDoc 은 원래 *"PENDING 에는 계약서·서명이 하나도 없다"* 고 적었다. soul-oath 가 신청 시점에
+     * 계약서를 만들면서 그 전제가 거짓이 됐고, 이 메서드는 챌린지 행만 지우다가
+     * `contracts_challenge_id_fkey` 위반으로 **보낸 PENDING 이 있는 사용자의 탈퇴 전체를 실패**시켰다
+     * (2026-11-17 throwaway DB 재현). 지금은 세 테이블을 FK 순서대로 지운다.
      *
      * ⚠️ `IN_PROGRESS`·`COMPLETED` 는 **절대 대상이 아니다.** 조건이 `status = 'PENDING'`
      * 리터럴로 고정돼 있어 다른 상태가 흘러들 수 없다 (`ChallengeJpaRepository` 의 같은 판단).

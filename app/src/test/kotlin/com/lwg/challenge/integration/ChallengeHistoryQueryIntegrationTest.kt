@@ -1,12 +1,12 @@
 package com.lwg.challenge.integration
 
+import com.lwg.challenge.domain.challenge.Challenge
 import com.lwg.challenge.domain.challenge.ChallengeRepository
+import com.lwg.challenge.domain.challenge.ChallengeResult
 import com.lwg.challenge.domain.challenge.ChallengeStatus
 import com.lwg.challenge.domain.user.UserStatus
 import com.lwg.challenge.infra.entity.auth.UserEntity
-import com.lwg.challenge.infra.entity.challenge.ChallengeEntity
 import com.lwg.challenge.infra.jpa.auth.UserJpaRepository
-import com.lwg.challenge.infra.jpa.challenge.ChallengeJpaRepository
 import com.lwg.challenge.core.time.KstTime
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.AfterEach
@@ -56,9 +56,6 @@ class ChallengeHistoryQueryIntegrationTest {
 
     @Autowired
     lateinit var challengeRepository: ChallengeRepository
-
-    @Autowired
-    lateinit var challengeJpaRepository: ChallengeJpaRepository
 
     @Autowired
     lateinit var userJpaRepository: UserJpaRepository
@@ -119,7 +116,9 @@ class ChallengeHistoryQueryIntegrationTest {
 
     @AfterEach
     fun resetState() {
-        jdbcTemplate.execute("TRUNCATE TABLE users CASCADE")
+        // group-challenge-schema — V15 이후 challenges 는 users 를 직접 참조하지 않아(참가자 행이 참조한다)
+        // users 의 CASCADE 가 challenges 까지 닿지 않는다. 함께 비운다.
+        jdbcTemplate.execute("TRUNCATE TABLE users, challenges CASCADE")
     }
 
     // ─── (a) 기권 — 기권한 날의 달 ────────────────────────────────
@@ -213,8 +212,9 @@ class ChallengeHistoryQueryIntegrationTest {
         seed(challengeDate, ChallengeStatus.COMPLETED, completedAt)
 
     private fun seed(challengeDate: LocalDate, status: ChallengeStatus, completedAt: LocalDateTime?): Long =
-        challengeJpaRepository.save(
-            ChallengeEntity(
+        // group-challenge-schema — 참가자 행까지 한 번에 들어가도록 도메인 저장소로 시드한다.
+        challengeRepository.save(
+            Challenge(
                 id = null,
                 challengerId = me,
                 opponentId = friend,
@@ -223,10 +223,11 @@ class ChallengeHistoryQueryIntegrationTest {
                 betContent = "시드 내기",
                 challengeDate = challengeDate,
                 deadline = challengeDate.plusDays(1).atStartOfDay(),
-                status = status.name,
-                result = if (status == ChallengeStatus.COMPLETED) "CHALLENGER_WIN" else null,
+                status = status,
+                result = if (status == ChallengeStatus.COMPLETED) ChallengeResult.CHALLENGER_WIN else null,
                 createdAt = KstTime.now(),
                 completedAt = completedAt,
+                forfeitedBy = null,
             ),
         ).id!!
 

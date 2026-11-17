@@ -31,7 +31,6 @@ import java.time.LocalDateTime
  * - 🔴 기권 즉시 `COMPLETED` + `result` 확정 — 자정을 기다리지 않는다
  * - 🔴 **상대의 인증 여부와 무관하게 상대 승** (두 케이스 각각)
  * - 🔴 전적이 기권 경로에서도 갱신된다 — **숫자로** 검증
- * - 🔴 `FriendRecord` 양방향 갱신 = 배치와 같은 함수를 탔음의 증거
  * - 🔴 자정 배치를 다시 돌려도 전적이 **두 번 오르지 않는다**
  * - 상대에게 `CHALLENGE_FORFEITED` 이벤트가 **정확히 1건**
  * - 거부 4종의 code 와 문구
@@ -51,7 +50,6 @@ class ChallengeForfeitServiceTest {
     private val challenges = FakeChallenges()
     private val verifications = FakeVerifications()
     private val userRecords = FakeUserRecords()
-    private val friendRecords = FakeFriendRecords()
     private val events = RecordingForfeitEventPublisher()
 
     /** 마감(2026-08-25 00:00 KST) 하루 전 오후 — **기권은 마감 전에 일어난다.** */
@@ -62,7 +60,6 @@ class ChallengeForfeitServiceTest {
         challenges,
         verifications,
         userRecords,
-        friendRecords,
         clock,
     )
 
@@ -208,27 +205,6 @@ class ChallengeForfeitServiceTest {
         assertEquals(0, winner.losses)
         assertEquals(1, winner.currentStreak)
         assertEquals(0, winner.currentLossStreak, "연패는 끊긴다")
-    }
-
-    /**
-     * 🔴 `friend_records` 도 **방향 있는 2행**으로 갱신된다 (spec §3).
-     *
-     * 이 단언의 값은 숫자 자체가 아니라 *"배치 경로와 같은 함수를 탔다"* 는 증거라는 데 있다 —
-     * 기권 전용 집계 코드를 새로 쓰면 이걸 함께 구현하지 않는 한 여기서 깨진다.
-     */
-    @Test
-    fun `친구 전적도 양방향으로 갱신된다`() {
-        service.forfeit(me = CHALLENGER, challengeId = CHALLENGE_ID)
-
-        val mine = friendRecords.findByUserIdAndFriendId(CHALLENGER, OPPONENT)!!
-        assertEquals(0, mine.wins)
-        assertEquals(1, mine.losses)
-        assertEquals(0, mine.draws)
-
-        val theirs = friendRecords.findByUserIdAndFriendId(OPPONENT, CHALLENGER)!!
-        assertEquals(1, theirs.wins)
-        assertEquals(0, theirs.losses)
-        assertEquals(0, theirs.draws)
     }
 
     /** 인증을 아직 안 올린 쪽의 `PENDING` row 는 `judge()` 가 `FAILED` 로 전이시킨다. */
@@ -410,7 +386,7 @@ class ChallengeForfeitServiceTest {
         val afterDeadline = Clock.fixed(Instant.parse("2026-08-24T15:05:00Z"), KstTime.ZONE)
         val runner = ChallengeJudgementRunner(
             challenges,
-            ChallengeJudgementService(challenges, verifications, userRecords, friendRecords, afterDeadline),
+            ChallengeJudgementService(challenges, verifications, userRecords, afterDeadline),
             // AI 검증은 비활성 배선이다 (ai-verification). 기권 건은 `COMPLETED` 라 애초에
             // 검증 대상 쿼리(`IN_PROGRESS`)에 걸리지도 않는다 — 이 테스트가 그 사실도 지킨다.
             disabledMissionVerificationRunner(challenges, verifications),
@@ -437,7 +413,6 @@ class ChallengeForfeitServiceTest {
         assertNull(stored().forfeitedBy, "기권자가 기록되면 안 된다")
         assertEquals(ChallengeStatus.IN_PROGRESS, stored().status, "상태가 바뀌면 안 된다")
         assertTrue(userRecords.all().isEmpty(), "전적이 쌓이면 안 된다: ${userRecords.all()}")
-        assertTrue(friendRecords.all().isEmpty(), "친구 전적이 쌓이면 안 된다")
         assertTrue(events.challengeEvents().isEmpty(), "알림이 나가면 안 된다")
     }
 }

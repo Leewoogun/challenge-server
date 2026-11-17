@@ -2,16 +2,18 @@ package com.lwg.challenge.challenge
 
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.lwg.challenge.core.auth.JwtTokenProvider
+import com.lwg.challenge.domain.challenge.Challenge
+import com.lwg.challenge.domain.challenge.ChallengeRepository
 import com.lwg.challenge.domain.challenge.ChallengeResult
 import com.lwg.challenge.domain.challenge.ChallengeStatus
 import com.lwg.challenge.domain.common.ResponseCode
 import com.lwg.challenge.domain.user.UserStatus
 import com.lwg.challenge.domain.verification.VerificationStatus
 import com.lwg.challenge.infra.entity.auth.UserEntity
-import com.lwg.challenge.infra.entity.challenge.ChallengeEntity
 import com.lwg.challenge.infra.entity.verification.VerificationEntity
 import com.lwg.challenge.infra.jpa.auth.UserJpaRepository
 import com.lwg.challenge.infra.jpa.challenge.ChallengeJpaRepository
+import com.lwg.challenge.infra.jpa.challenge.ChallengeParticipantJpaRepository
 import com.lwg.challenge.infra.jpa.verification.VerificationJpaRepository
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.AfterEach
@@ -68,6 +70,13 @@ class ActiveChallengeApiIntegrationTest {
     @Autowired
     lateinit var challengeRepository: ChallengeJpaRepository
 
+    // group-challenge-schema — 시드는 도메인 저장소로 넣는다(참가자 행까지 한 번에). 정리는 FK 순서대로.
+    @Autowired
+    lateinit var challengeDomainRepository: ChallengeRepository
+
+    @Autowired
+    lateinit var participantRepository: ChallengeParticipantJpaRepository
+
     @Autowired
     lateinit var verificationRepository: VerificationJpaRepository
 
@@ -116,6 +125,7 @@ class ActiveChallengeApiIntegrationTest {
     @AfterEach
     fun resetState() {
         verificationRepository.deleteAll()
+        participantRepository.deleteAll()
         challengeRepository.deleteAll()
         userRepository.deleteAll()
     }
@@ -148,10 +158,10 @@ class ActiveChallengeApiIntegrationTest {
         status: ChallengeStatus,
         result: ChallengeResult? = null,
         completedAt: LocalDateTime? = null,
-    ): ChallengeEntity {
+    ): Challenge {
         val now = LocalDateTime.now()
-        return challengeRepository.save(
-            ChallengeEntity(
+        return challengeDomainRepository.save(
+            Challenge(
                 id = null,
                 challengerId = challengerId,
                 opponentId = opponentId,
@@ -160,12 +170,13 @@ class ActiveChallengeApiIntegrationTest {
                 betContent = betContent,
                 challengeDate = LocalDate.now(),
                 deadline = deadline,
-                status = status.name,
-                result = result?.name,
+                status = status,
+                result = result,
                 createdAt = now,
                 // challenge-result 이후 `completed_at` 은 홈 목록의 노출 조건이 됐다 —
                 // 판정 시각을 지정할 수 있어야 "보관 기간이 지난 결과" 를 만들 수 있다.
                 completedAt = completedAt ?: if (status == ChallengeStatus.COMPLETED) now else null,
+                forfeitedBy = null,
             ),
         )
     }

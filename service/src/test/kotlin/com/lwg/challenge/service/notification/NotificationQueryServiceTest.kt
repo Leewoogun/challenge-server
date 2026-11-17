@@ -661,13 +661,6 @@ class NotificationQueryServiceTest {
         override fun findDueByStatus(statuses: Collection<ChallengeStatus>, now: LocalDateTime): List<Challenge> =
             error("알림 조회가 배치 판정 대상을 읽었다")
 
-        override fun findConflicting(
-            userA: Long,
-            userB: Long,
-            challengeDate: LocalDate,
-            statuses: Collection<ChallengeStatus>,
-        ): List<Challenge> = error("알림 조회가 중복 판정을 했다")
-
         override fun save(challenge: Challenge): Challenge = error("조회 전용 서비스가 저장을 시도했다")
 
         override fun saveAndFlush(challenge: Challenge): Challenge = error("조회 전용 서비스가 저장을 시도했다")

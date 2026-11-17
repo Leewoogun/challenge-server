@@ -5,7 +5,7 @@ package com.lwg.challenge.domain.challenge
  *
  * [ChallengeResult] 가 **역할 기준**(challenger/opponent)인 데 반해 이쪽은 **"나" 기준**이다.
  * 홈 카드가 소비할 축이자 전적 집계([com.lwg.challenge.domain.userrecord.UserRecord] /
- * [com.lwg.challenge.domain.friendrecord.FriendRecord])의 입력이다.
+ * 친구 전적)의 입력이다.
  *
  * ## 🔴 `BOTH_LOSE` 가 **4번째 값으로 들어와 있다** (모바일 협의로 확정)
  *
@@ -37,7 +37,7 @@ enum class Outcome { WIN, LOSE, DRAW, BOTH_LOSE }
  * ## 🔴 `userId` 가 아니라 역할인 이유
  *
  * [ChallengeVerdict] KDoc 의 *"환산 책임을 호출부에 둔다"* 를 그대로 따른다. 이 enum 은
- * `challenges.forfeited_by`(userId) 를 **호출부가 이미 환산한** 결과이고, 이 함수는 환산된
+ * 기권자 userId(참가자 행의 `forfeited`, V15)를 **호출부가 이미 환산한** 결과이고, 이 함수는 환산된
  * 값만 본다. userId 를 받으면 판정 함수가 challengerId/opponentId 까지 알아야 하고,
  * 그 순간 순수 함수가 아니게 된다.
  */
@@ -103,14 +103,70 @@ object ChallengeVerdict {
         challengerVerified: Boolean,
         opponentVerified: Boolean,
         forfeit: Forfeit?,
-    ): ChallengeResult = when {
-        // 🔴 인증 여부보다 먼저다. 순서를 내리면 "상대도 미인증인데 상대 승" 이 깨진다.
-        forfeit == Forfeit.CHALLENGER -> ChallengeResult.OPPONENT_WIN
-        forfeit == Forfeit.OPPONENT -> ChallengeResult.CHALLENGER_WIN
-        challengerVerified && opponentVerified -> ChallengeResult.DRAW
-        challengerVerified -> ChallengeResult.CHALLENGER_WIN
-        opponentVerified -> ChallengeResult.OPPONENT_WIN
-        else -> ChallengeResult.BOTH_LOSE
+    ): ChallengeResult {
+        // 🔴 규칙을 여기 다시 쓰지 않는다 — [decideAll] 의 N=2 다 (group-challenge-schema).
+        val (challengerOutcome, _) = decideAll(
+            listOf(
+                Standing(verified = challengerVerified, forfeited = forfeit == Forfeit.CHALLENGER),
+                Standing(verified = opponentVerified, forfeited = forfeit == Forfeit.OPPONENT),
+            ),
+        )
+        return resultOf(challengerOutcome)
+    }
+
+    /**
+     * 판정 입력 — 참가자 1명의 인증·기권 여부 (group-challenge-schema).
+     *
+     * "미인증" 의 정의는 [ChallengeVerdict] KDoc 그대로다 — 환산은 호출부 책임이다.
+     */
+    data class Standing(val verified: Boolean, val forfeited: Boolean)
+
+    /**
+     * 참가자 N명의 결과를 **각자 관점**으로 정한다. 🔴 **판정 규칙의 본체가 여기다** —
+     * [decide] 는 이 함수의 N=2 어댑터일 뿐이다 (group-challenge-schema, 결정 G1·G4).
+     *
+     * 순서대로 걸린다:
+     * 1. 기권자 → [Outcome.LOSE]
+     * 2. 기권으로 **남은 사람이 1명** → 그 사람 [Outcome.WIN] — 인증 여부를 보지 않는다 (G4).
+     *    1:1 의 *"기권 = 상대 즉시 승"* 이 정확히 이 행의 N=2 다.
+     * 3. 남은 사람 **전원 인증** → [Outcome.DRAW] (G1)
+     * 4. 남은 사람 **전원 미인증** → [Outcome.BOTH_LOSE] (G1 "전원 패")
+     * 5. 그 외 — 인증한 사람 [Outcome.WIN], 못 한 사람 [Outcome.LOSE] (G1)
+     *
+     * ⚠️ **기권자가 있고 남은 사람이 2명 이상**인 칸(3·4행에 기권자가 섞인 경우)은 그룹 챌린지 ②의
+     * **미확정** 칸이다 — 지금 값(DRAW / BOTH_LOSE)은 *"기권자를 빼고 G1 을 적용"* 한 잠정안이고
+     * 어떤 테스트도 고정하지 않는다. ①에는 참가자가 2명뿐이라 이 칸에 닿지 않는다
+     * (group-challenge spec "②에서 정할 것").
+     *
+     * @return [participants] 와 **같은 순서**의 결과.
+     */
+    fun decideAll(participants: List<Standing>): List<Outcome> {
+        require(participants.size >= 2) { "참가자는 2명 이상이다: ${participants.size}" }
+        val remaining = participants.filterNot { it.forfeited }
+        return participants.map { p ->
+            when {
+                p.forfeited -> Outcome.LOSE
+                remaining.size == 1 -> Outcome.WIN
+                remaining.all { it.verified } -> Outcome.DRAW
+                remaining.none { it.verified } -> Outcome.BOTH_LOSE
+                p.verified -> Outcome.WIN
+                else -> Outcome.LOSE
+            }
+        }
+    }
+
+    /**
+     * challenger 관점 결과 → 역할 기준 결과. [outcomeFor]`(result, isChallenger = true)` 의 역함수다.
+     *
+     * 결과는 참가자별로 저장되고(`challenge_participants.outcome`) 역할 기준 [ChallengeResult] 는
+     * 저장되지 않는다. 그런데 기권 응답(`POST /challenges/{id}/forfeit` 의 `result`)이 아직 이 값을
+     * wire 로 내보내므로, 영속 계층이 challenger 행에서 **이 함수로** 다시 만든다.
+     */
+    fun resultOf(challengerOutcome: Outcome): ChallengeResult = when (challengerOutcome) {
+        Outcome.WIN -> ChallengeResult.CHALLENGER_WIN
+        Outcome.LOSE -> ChallengeResult.OPPONENT_WIN
+        Outcome.DRAW -> ChallengeResult.DRAW
+        Outcome.BOTH_LOSE -> ChallengeResult.BOTH_LOSE
     }
 
     /**

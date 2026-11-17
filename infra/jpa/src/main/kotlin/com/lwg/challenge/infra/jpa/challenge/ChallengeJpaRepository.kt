@@ -15,6 +15,13 @@ import java.time.LocalDateTime
  *
  * users JOIN 이 필요한 받은 도전장 목록만 native query — 나머지는 JPQL.
  * (`ChallengeEntity` 는 users 와 association 매핑이 없다. 도메인 순수성 유지를 위해 FK 를 Long 으로만 들고 있다.)
+ *
+ * ## "내 챌린지" 술어는 참가자 서브쿼리다 (V15, group-challenge-schema)
+ *
+ * 옛 `(challenger_id = :u OR opponent_id = :u)` 자리가 전부
+ * `c.id IN (SELECT p.challengeId FROM ChallengeParticipantEntity p WHERE p.userId = :u)` 로 바뀌었다.
+ * 역할을 묻는 곳(받은 도전장 = OPPONENT, 탈퇴 = CHALLENGER)만 `p.role` 조건이 붙는다.
+ * 여기서 돌려주는 [ChallengeEntity] 에는 참가자가 없다 — 도메인 조립은 `ChallengeRepositoryImpl` 이 한다.
  */
 interface ChallengeJpaRepository : JpaRepository<ChallengeEntity, Long> {
 
@@ -45,7 +52,7 @@ interface ChallengeJpaRepository : JpaRepository<ChallengeEntity, Long> {
         """
         SELECT c
           FROM ChallengeEntity c
-         WHERE (c.challengerId = :userId OR c.opponentId = :userId)
+         WHERE c.id IN (SELECT p.challengeId FROM ChallengeParticipantEntity p WHERE p.userId = :userId)
            AND c.status IN (:statuses)
          ORDER BY c.deadline ASC
         """,
@@ -69,7 +76,7 @@ interface ChallengeJpaRepository : JpaRepository<ChallengeEntity, Long> {
         """
         SELECT c
           FROM ChallengeEntity c
-         WHERE (c.challengerId = :userId OR c.opponentId = :userId)
+         WHERE c.id IN (SELECT p.challengeId FROM ChallengeParticipantEntity p WHERE p.userId = :userId)
            AND c.status = 'COMPLETED'
            AND c.completedAt > :since
          ORDER BY c.completedAt DESC
@@ -117,11 +124,13 @@ interface ChallengeJpaRepository : JpaRepository<ChallengeEntity, Long> {
      * 2차 키가 `id DESC` 인 이유: 귀속 날짜는 날짜라 같은 날 여러 건이 가능하다.
      * 동률에서 순서가 흔들리면 같은 목록을 두 번 불러올 때 카드 순서가 바뀐다.
      *
-     * ## 인덱스 — 식이 인덱스를 잃게 하지 않는다 (2026-11-16 EXPLAIN 실측)
+     * ## 인덱스 — 식이 인덱스를 잃게 하지 않는다 (2026-11-17 EXPLAIN 실측, V15 이후)
      *
-     * 이 쿼리의 접근 경로는 처음부터 `(challenger_id, status)` / `(opponent_id, status)` 두 인덱스의
-     * BitmapOr 이고, 날짜 범위는 **그 뒤의 Filter** 였다(`challenge_date` 인덱스는 없다). 식으로
-     * 바꿔도 같은 계획이다. 한 사용자의 `COMPLETED` 건수가 곧 스캔 범위라 식 인덱스는 두지 않았다.
+     * 접근 경로는 `idx_challenge_participants_user`(내 참가자 행) → `challenges_pkey` 이고, status 와
+     * 날짜 범위는 **그 뒤의 Filter** 다(`challenge_date` 인덱스는 없다). V15 이전에는
+     * `(challenger_id, status)` / `(opponent_id, status)` 두 인덱스의 BitmapOr 였는데 그 컬럼들이
+     * 사라지며 함께 갔다. 한 사용자의 참가 건수가 곧 스캔 범위라 식 인덱스는 두지 않았다.
+     * (시드가 작으면 플래너가 Seq Scan 을 고른다 — `enable_seqscan=off` 로 위 경로를 확인했다.)
      *
      * `status` 를 리터럴로 박은 것은 [findRecentlyCompletedByUser] 와 같은 판단이다 —
      * 보관함은 `COMPLETED` 만 의미가 있고, 파라미터로 열어 두면 다른 값이 들어와
@@ -135,7 +144,7 @@ interface ChallengeJpaRepository : JpaRepository<ChallengeEntity, Long> {
         """
         SELECT c
           FROM ChallengeEntity c
-         WHERE (c.challengerId = :userId OR c.opponentId = :userId)
+         WHERE c.id IN (SELECT p.challengeId FROM ChallengeParticipantEntity p WHERE p.userId = :userId)
            AND c.status = 'COMPLETED'
            AND LEAST(c.challengeDate, CAST(c.completedAt AS LocalDate)) >= :monthStart
            AND LEAST(c.challengeDate, CAST(c.completedAt AS LocalDate)) < :nextMonthStart
@@ -161,7 +170,7 @@ interface ChallengeJpaRepository : JpaRepository<ChallengeEntity, Long> {
         """
         SELECT MIN(LEAST(c.challengeDate, CAST(c.completedAt AS LocalDate)))
           FROM ChallengeEntity c
-         WHERE (c.challengerId = :userId OR c.opponentId = :userId)
+         WHERE c.id IN (SELECT p.challengeId FROM ChallengeParticipantEntity p WHERE p.userId = :userId)
            AND c.status = 'COMPLETED'
         """,
     )
@@ -191,30 +200,7 @@ interface ChallengeJpaRepository : JpaRepository<ChallengeEntity, Long> {
     ): List<ChallengeEntity>
 
     /**
-     * 두 사용자 사이의 같은 날짜 챌린지를 **양방향**으로 조회 (중복 신청 차단).
-     *
-     * 방향을 구분해서 반환하지 않고 row 를 그대로 준다 — 호출부(service)가
-     * `challengerId` 를 보고 "내가 건 것" / "상대가 건 것" 을 판정해 메시지를 분기한다.
-     */
-    @Query(
-        """
-        SELECT c
-          FROM ChallengeEntity c
-         WHERE ((c.challengerId = :userA AND c.opponentId = :userB)
-             OR (c.challengerId = :userB AND c.opponentId = :userA))
-           AND c.challengeDate = :challengeDate
-           AND c.status IN (:statuses)
-        """,
-    )
-    fun findConflicting(
-        @Param("userA") userA: Long,
-        @Param("userB") userB: Long,
-        @Param("challengeDate") challengeDate: LocalDate,
-        @Param("statuses") statuses: Collection<String>,
-    ): List<ChallengeEntity>
-
-    /**
-     * 받은 도전장 목록 — `opponent_id = :me AND status = 'PENDING' AND deadline > :now`.
+     * 받은 도전장 목록 — `내가 OPPONENT 참가자 AND status = 'PENDING' AND deadline > :now`.
      * challenger 방향으로 users JOIN 하여 닉네임/프로필을 함께 가져온다 (쿼리 1건).
      *
      * `deadline > :now` 가 lazy expiry 필터 — DB 의 status 는 PENDING 인 채로 두고 응답에서만 제외한다.
@@ -234,11 +220,13 @@ interface ChallengeJpaRepository : JpaRepository<ChallengeEntity, Long> {
      * `status = 'PENDING'` 인 채로 정상적으로 존재한다 — 조건을 빼면 **만료된 신청이 "대기 중"으로
      * 나간다.** 그건 `referencePending` 이 애초에 고치려던 버그의 재발이다.
      *
-     * **하나로 합치지 않은 이유**: 이쪽은 native 고 저쪽은 JPQL 이라 컬럼 표기부터 다르고
-     * (`c.opponent_id` vs `c.opponentId`), SELECT 절·JOIN·정렬도 다르다. 합치려면 둘 중 하나를
+     * **하나로 합치지 않은 이유**: 이쪽은 native 고 저쪽은 JPQL 이라 참가자를 묻는 형태부터 다르고
+     * (참가자 JOIN vs 참가자 서브쿼리), SELECT 절·정렬도 다르다. 합치려면 둘 중 하나를
      * 상대 쪽 형태로 끌고 와야 하는데 그 편이 더 위험하다. 대신
      * **`ChallengeReceivedPredicateBindingTest` 가 두 쿼리 문자열을 묶어 놓는다** — 한쪽에서
      * 조건이 빠지면 그 테스트가 깨진다.
+     *
+     * 신청자 닉네임은 CHALLENGER 참가자 행을 거쳐 users 로 간다 (V15 — `challenges.challenger_id` 는 없다).
      *
      * native query 인 이유: ChallengeEntity ↔ UserEntity association 매핑이 없어 JPQL join 을 쓸 수 없다.
      * (FriendshipJpaRepository 의 목록 쿼리들과 동일한 사유·스타일.)
@@ -254,14 +242,17 @@ interface ChallengeJpaRepository : JpaRepository<ChallengeEntity, Long> {
               u.id                 AS challenger_id,
               u.nickname           AS nickname,
               u.profile_image_url  AS profile_image_url,
-              c.challenger_mission AS challenger_mission,
+              ch.mission           AS challenger_mission,
               c.bet_content        AS bet_content,
               c.challenge_date     AS challenge_date,
               c.deadline           AS deadline,
               c.created_at         AS created_at
             FROM challenges c
-            JOIN users u ON u.id = c.challenger_id
-            WHERE c.opponent_id = :me
+            JOIN challenge_participants me ON me.challenge_id = c.id
+            JOIN challenge_participants ch ON ch.challenge_id = c.id AND ch.role = 'CHALLENGER'
+            JOIN users u ON u.id = ch.user_id
+            WHERE me.user_id = :me
+              AND me.role = 'OPPONENT'
               AND c.status = 'PENDING'
               AND c.deadline > :now
             ORDER BY c.created_at DESC
@@ -276,7 +267,7 @@ interface ChallengeJpaRepository : JpaRepository<ChallengeEntity, Long> {
     /**
      * [findReceivedPending] 의 **건별 판정판** — 주어진 id 중 이 사용자가 응답 대기 중인 것의 id 만.
      *
-     * `opponent_id = :opponentId AND id IN :ids AND status = 'PENDING' AND deadline > :now`.
+     * `OPPONENT 참가자가 :opponentId AND id IN :ids AND status = 'PENDING' AND deadline > :now`.
      * 알림 목록이 `referencePending` 을 채울 때 페이지당 **1회** 부른다.
      *
      * ## 🔴 WHERE 절 3개가 [findReceivedPending] 과 **같아야 한다 — 그게 요구사항이다**
@@ -288,8 +279,8 @@ interface ChallengeJpaRepository : JpaRepository<ChallengeEntity, Long> {
      * 어긋나면 나는 증상: *"알림은 탭되는데 홈 '받은 도전장'엔 그 카드가 없다"* 또는 그 반대.
      * 🔴 **조용히 틀린다** — 두 쿼리 다 성공하고 응답도 200 이라 예외도 로그도 남지 않는다.
      *
-     * **하나로 합치지 않은 이유**: 저쪽은 native 고 이쪽은 JPQL 이라 컬럼 표기부터 다르고
-     * (`c.opponent_id` vs `c.opponentId`), SELECT 절·JOIN·정렬도 다르다 (저쪽은 users JOIN 한
+     * **하나로 합치지 않은 이유**: 저쪽은 native 고 이쪽은 JPQL 이라 참가자를 묻는 형태부터 다르고
+     * (참가자 JOIN vs 참가자 서브쿼리), SELECT 절·정렬도 다르다 (저쪽은 users JOIN 한
      * 목록, 이쪽은 id 만). 조건이 겹칠 뿐 쿼리는 같은 것이 아니다. 대신
      * **`ChallengeReceivedPredicateBindingTest` 가 두 쿼리 문자열을 묶어 놓는다** — 한쪽에서
      * 조건이 빠지면 그 테스트가 깨진다.
@@ -313,7 +304,8 @@ interface ChallengeJpaRepository : JpaRepository<ChallengeEntity, Long> {
         """
         SELECT c.id
           FROM ChallengeEntity c
-         WHERE c.opponentId = :opponentId
+         WHERE c.id IN (SELECT p.challengeId FROM ChallengeParticipantEntity p
+                         WHERE p.userId = :opponentId AND p.role = 'OPPONENT')
            AND c.id IN (:ids)
            AND c.status = 'PENDING'
            AND c.deadline > :now
@@ -326,29 +318,41 @@ interface ChallengeJpaRepository : JpaRepository<ChallengeEntity, Long> {
     ): List<Long>
 
     /**
-     * 탈퇴자가 **보낸** `PENDING` 챌린지를 물리 삭제 (mypage T-B4 — 회원탈퇴).
+     * 탈퇴자가 **보낸** `PENDING` 챌린지의 id (mypage T-B4 — 회원탈퇴). 삭제는 [deleteAllByIdIn].
      *
-     * `opponent_id = :userId` 인 것은 **대상이 아니다** — 수락할 사람이 사라져 자연 만료되므로
+     * OPPONENT 로 받은 것은 **대상이 아니다** — 수락할 사람이 사라져 자연 만료되므로
      * 지울 이유가 없고, 지우면 상대가 보낸 도전장을 잃는다. 전체 근거는
      * `ChallengeRepository.deletePendingSentBy` KDoc.
+     *
+     * ## 🔴 왜 벌크 DELETE 한 방이 아니라 id 를 먼저 뽑는가 (group-challenge-schema)
+     *
+     * 챌린지 행에는 계약서와 참가자 행이 FK(ON DELETE 없음)로 붙어 있어 **그것들을 먼저** 지워야 한다.
+     * 그런데 "보낸 것" 은 참가자 행(role = CHALLENGER)으로만 알 수 있으므로, 참가자를 지운 뒤에는
+     * 같은 술어로 챌린지를 다시 찾을 수 없다. 그래서 id 를 한 번 뽑아 세 DELETE 가 같은 집합을 쓴다.
      *
      * ## 🔴 `status` 를 파라미터로 열지 않은 이유가 여기서는 특히 무겁다
      *
      * [findRecentlyCompletedByUser] 는 잘못된 값이 들어오면 **조용히 빈 결과**가 되는 정도지만,
-     * 이건 DELETE 다 — 파라미터로 받으면 `IN_PROGRESS`/`COMPLETED` 가 흘러들어 **보존해야 할
+     * 이건 DELETE 의 대상 선정이다 — 파라미터로 받으면 `IN_PROGRESS`/`COMPLETED` 가 흘러들어 **보존해야 할
      * 챌린지를 지우는 쿼리**가 된다. 계약서·서명·사진·결과가 딸린, 상대의 기록이기도 한
      * row 들이다. 넣을 수 없게 리터럴로 박는다.
-     *
+     */
+    @Query(
+        """
+        SELECT c.id
+          FROM ChallengeEntity c
+         WHERE c.id IN (SELECT p.challengeId FROM ChallengeParticipantEntity p
+                         WHERE p.userId = :userId AND p.role = 'CHALLENGER')
+           AND c.status = 'PENDING'
+        """,
+    )
+    fun findPendingIdsSentBy(@Param("userId") userId: Long): List<Long>
+
+    /**
      * ⚠️ 벌크 DELETE 라 영속 컨텍스트를 거치지 않는다 (`FriendshipJpaRepository.deleteAllByUserId`
      * 와 같은 주의). 탈퇴 경로는 삭제 후 challenges 를 다시 읽지 않는다.
      */
     @Modifying
-    @Query(
-        """
-        DELETE FROM ChallengeEntity c
-         WHERE c.challengerId = :userId
-           AND c.status = 'PENDING'
-        """,
-    )
-    fun deletePendingSentBy(@Param("userId") userId: Long): Int
+    @Query("DELETE FROM ChallengeEntity c WHERE c.id IN (:ids)")
+    fun deleteAllByIdIn(@Param("ids") ids: Collection<Long>): Int
 }

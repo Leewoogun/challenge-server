@@ -3,7 +3,8 @@ package com.lwg.challenge.domain.friendrecord
 import com.lwg.challenge.domain.challenge.ChallengeResult
 
 /**
- * 두 사람 사이 `COMPLETED` 챌린지를 `(challenger_id, result)` 로 묶은 건수 한 줄 (friend-record T-B1).
+ * 두 사람 사이 `COMPLETED` 챌린지를 `(신청자, 역할 기준 결과)` 로 묶은 건수 한 줄 (friend-record T-B1).
+ * V15 이후 역할 기준 결과는 저장되지 않고 신청자 참가자 행의 outcome 에서 되돌린다 (group-challenge-schema).
  *
  * ## 🔴 역할 기준 그대로 담는다 — 관점 환산을 하지 않는다
  *

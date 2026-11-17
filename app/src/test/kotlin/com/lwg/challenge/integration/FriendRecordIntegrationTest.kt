@@ -4,15 +4,15 @@ import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.lwg.challenge.core.auth.JwtTokenProvider
 import com.lwg.challenge.core.time.KstTime
+import com.lwg.challenge.domain.challenge.Challenge
+import com.lwg.challenge.domain.challenge.ChallengeRepository
 import com.lwg.challenge.domain.challenge.ChallengeResult
 import com.lwg.challenge.domain.challenge.ChallengeStatus
 import com.lwg.challenge.domain.friend.FriendshipStatus
 import com.lwg.challenge.domain.user.UserStatus
 import com.lwg.challenge.infra.entity.auth.UserEntity
-import com.lwg.challenge.infra.entity.challenge.ChallengeEntity
 import com.lwg.challenge.infra.entity.friend.FriendshipEntity
 import com.lwg.challenge.infra.jpa.auth.UserJpaRepository
-import com.lwg.challenge.infra.jpa.challenge.ChallengeJpaRepository
 import com.lwg.challenge.infra.jpa.friend.FriendshipJpaRepository
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.AfterEach
@@ -73,7 +73,8 @@ class FriendRecordIntegrationTest {
     lateinit var friendshipJpaRepository: FriendshipJpaRepository
 
     @Autowired
-    lateinit var challengeJpaRepository: ChallengeJpaRepository
+    // group-challenge-schema — 시드는 도메인 저장소로 넣는다(참가자 행까지 한 번에).
+    lateinit var challengeRepository: ChallengeRepository
 
     @Autowired
     lateinit var jwtTokenProvider: JwtTokenProvider
@@ -134,7 +135,9 @@ class FriendRecordIntegrationTest {
 
     @AfterEach
     fun resetState() {
-        jdbcTemplate.execute("TRUNCATE TABLE users CASCADE")
+        // group-challenge-schema — V15 이후 challenges 는 users 를 직접 참조하지 않아(참가자 행이 참조한다)
+        // users 의 CASCADE 가 challenges 까지 닿지 않는다. 함께 비운다.
+        jdbcTemplate.execute("TRUNCATE TABLE users, challenges CASCADE")
     }
 
     // ─── §2 목록 — id DESC · 포함 경계 · 끝 신호 ─────────────────────
@@ -187,7 +190,7 @@ class FriendRecordIntegrationTest {
         completed(me, friend, d(), ChallengeResult.BOTH_LOSE)
         // 기권 건 — COMPLETED + result 라 그대로 센다 (내가 기권 → 친구 승)
         val forfeit = completed(me, friend, d(), ChallengeResult.OPPONENT_WIN)
-        jdbcTemplate.update("UPDATE challenges SET forfeited_by = ? WHERE id = ?", me, forfeit)
+        jdbcTemplate.update("UPDATE challenge_participants SET forfeited = TRUE WHERE challenge_id = ? AND user_id = ?", forfeit, me)
         // 세지 않는 것들
         seedChallenge(me, friend, d(), ChallengeStatus.REJECTED, result = null)
         seedChallenge(friend, me, d(), ChallengeStatus.EXPIRED, result = null)
@@ -328,8 +331,8 @@ class FriendRecordIntegrationTest {
         status: ChallengeStatus,
         result: ChallengeResult?,
         opponentMission: String? = "상대 미션",
-    ): Long = challengeJpaRepository.save(
-        ChallengeEntity(
+    ): Long = challengeRepository.save(
+        Challenge(
             id = null,
             challengerId = challenger,
             opponentId = opponent,
@@ -338,10 +341,11 @@ class FriendRecordIntegrationTest {
             betContent = "커피",
             challengeDate = date,
             deadline = date.plusDays(1).atStartOfDay(),
-            status = status.name,
-            result = result?.name,
+            status = status,
+            result = result,
             createdAt = KstTime.now(),
             completedAt = if (status == ChallengeStatus.COMPLETED) date.plusDays(1).atTime(0, 5) else null,
+            forfeitedBy = null,
         ),
     ).id!!
 

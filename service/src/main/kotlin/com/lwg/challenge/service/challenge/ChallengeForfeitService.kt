@@ -28,13 +28,13 @@ import java.time.LocalDateTime
  *
  * ## 🔴 전적 집계를 새로 쓰지 않는다 — [ChallengeJudgementService.judge] 를 그대로 부른다
  *
- * 이 서비스가 하는 일은 **검증 3종 + `forfeited_by` 기록**뿐이고, 판정·`COMPLETED` 전이·
- * `user_stats`·`friend_records` 는 전부 `judge()` 가 한다. 자정 배치가 부르는 바로 그 함수다.
+ * 이 서비스가 하는 일은 **검증 3종 + 기권자 기록**(참가자 행의 `forfeited`, V15)뿐이고, 판정·`COMPLETED` 전이·
+ * `user_stats` 는 전부 `judge()` 가 한다. 자정 배치가 부르는 바로 그 함수다.
  *
  * 여기서 집계를 새로 쓰면 **기권 경로와 배치 경로가 두 벌의 규칙을 갖는다** —
  * [ChallengeVerdict] KDoc 이 *"배치가 매긴 결과와 화면이 계산한 결과가 다르면 컴파일러도
  * 테스트도 잡아주지 못하는 종류의 버그"* 라며 정확히 경계하는 지점이다.
- * `judge()` 는 `challenges.forfeited_by` 를 읽어 스스로 [com.lwg.challenge.domain.challenge.Forfeit]
+ * `judge()` 는 도메인의 `forfeitedBy`(참가자 행의 `forfeited` 에서 온다, V15)를 읽어 스스로 [com.lwg.challenge.domain.challenge.Forfeit]
  * 으로 환산하므로, 이 서비스는 **판정에 대해 아무것도 모른다.**
  *
  * ## 🔴 알림은 여기서 발행한다 — `judge()` 가 아니라
@@ -82,7 +82,7 @@ class ChallengeForfeitService(
      *
      * 순서는 계약 §1 의 "서버 내부 순서" 그대로다:
      * 1. 잠금 조회 → 검증 3종 (당사자 / `IN_PROGRESS` / 내 인증 없음)
-     * 2. `forfeited_by = me`
+     * 2. `forfeitedBy = me` (참가자 행의 `forfeited`, V15)
      * 3. [ChallengeJudgementService.judge] — 배치와 **같은 함수**
      * 4. `CHALLENGE_FORFEITED` 이벤트 (커밋 후 발송)
      *

@@ -6,7 +6,10 @@ import java.time.LocalDateTime
 /**
  * 챌린지 도메인 모델. JPA 무관.
  *
- * V1__init.sql 의 `challenges` 테이블과 1:1 매핑된다.
+ * ⚠️ 테이블과 1:1 이 **아니다** (V15, group-challenge-schema) — `challenges` 행 + `challenge_participants`
+ * 2행(CHALLENGER/OPPONENT)의 **N=2 투영**이다. 두 사람·미션·결과·기권은 참가자 행에 있고, 역할 기준
+ * [result] 는 신청자 행의 outcome 에서 `ChallengeVerdict.resultOf` 로 되돌린 값이다. 그룹(②)에서 이 모델이
+ * N명으로 바뀐다.
  *
  * - `id == null` ⇒ 신규.
  * - `result`는 챌린지가 COMPLETED 되기 전까지 null.
