@@ -39,7 +39,15 @@ import com.lwg.challenge.controller.common.BaseResponse
 import com.lwg.challenge.controller.config.JacksonDateTimeConfig
 import com.lwg.challenge.controller.friend.dto.AcceptFriendRequestData
 import com.lwg.challenge.controller.friend.dto.AcceptFriendRequestResponse
+import com.lwg.challenge.controller.friend.dto.FriendChallengeDto
+import com.lwg.challenge.controller.friend.dto.FriendChallengesData
+import com.lwg.challenge.controller.friend.dto.FriendChallengesResponse
 import com.lwg.challenge.controller.friend.dto.FriendItem
+import com.lwg.challenge.controller.friend.dto.FriendOngoingDto
+import com.lwg.challenge.controller.friend.dto.FriendProfileDto
+import com.lwg.challenge.controller.friend.dto.FriendRecordData
+import com.lwg.challenge.controller.friend.dto.FriendRecordResponse
+import com.lwg.challenge.controller.friend.dto.FriendScoreDto
 import com.lwg.challenge.controller.friend.dto.FriendsData
 import com.lwg.challenge.controller.friend.dto.FriendsResponse
 import com.lwg.challenge.controller.friend.dto.FromUser
@@ -863,6 +871,79 @@ class WireShapeContractTest {
             aiReason = null,
         ),
     )
+
+    // ─── friend-record ───────────────────────────────────────────
+
+    @Test
+    fun `FriendRecordResponse - friend 3필드 + score 4값 + ongoing 7필드 (미션 null 이어도 키가 남는다)`() {
+        val response = FriendRecordResponse(
+            FriendRecordData(
+                friend = FriendProfileDto(userId = 42L, nickname = "수아", profileImageUrl = null),
+                score = FriendScoreDto(myWins = 2, friendWins = 1, draws = 1, bothLose = 1),
+                ongoing = listOf(
+                    FriendOngoingDto(
+                        challengeId = 33L,
+                        status = ChallengeStatus.PENDING,
+                        sentByMe = false,
+                        deadline = LocalDateTime.of(2026, 11, 23, 0, 0),
+                        myMission = null,
+                        friendMission = "물 2L 마시기",
+                        bet = "밥 사기",
+                    ),
+                ),
+            ),
+        )
+        val data = dataOf(response)
+        assertKeys(setOf("friend", "score", "ongoing"), data, "FriendRecordData")
+        assertKeys(setOf("userId", "nickname", "profileImageUrl"), data.path("friend"), "FriendProfileDto")
+        assertKeys(setOf("myWins", "friendWins", "draws", "bothLose"), data.path("score"), "FriendScoreDto")
+
+        val card = data.path("ongoing").first()
+        assertKeys(
+            setOf("challengeId", "status", "sentByMe", "deadline", "myMission", "friendMission", "bet"),
+            card,
+            "FriendOngoingDto",
+        )
+        // 🔴 `sentByMe` 는 is 접두어 없이 그대로 나가야 한다 — 앱 DTO 가 기본값 없이 받는 키다.
+        assertEquals(false, card.path("sentByMe").asBoolean(true))
+        assertTrue(card.path("myMission").isNull)
+        // ADR-0010 — T 없는 KST 평문
+        assertEquals("2026-11-23 00:00:00", card.path("deadline").asText())
+    }
+
+    @Test
+    fun `FriendChallengesResponse - 목록 3키 + 카드 6필드, 끝 페이지도 nextChallengeId 키가 남는다`() {
+        val response = FriendChallengesResponse(
+            FriendChallengesData(
+                challenges = listOf(
+                    FriendChallengeDto(
+                        challengeId = 19L,
+                        challengeDate = LocalDate.of(2026, 11, 2),
+                        myMission = "운동 1시간",
+                        friendMission = "책 30페이지",
+                        bet = "커피 사기",
+                        myResult = Outcome.BOTH_LOSE,
+                    ),
+                ),
+                nextChallengeId = null,
+                isPageEnd = true,
+            ),
+        )
+        val data = dataOf(response)
+        assertKeys(setOf("challenges", "nextChallengeId", "isPageEnd"), data, "FriendChallengesData")
+        assertTrue(data.path("nextChallengeId").isNull)
+        assertEquals(true, data.path("isPageEnd").asBoolean(false))
+
+        val card = data.path("challenges").first()
+        assertKeys(
+            setOf("challengeId", "challengeDate", "myMission", "friendMission", "bet", "myResult"),
+            card,
+            "FriendChallengeDto",
+        )
+        assertEquals("2026-11-02", card.path("challengeDate").asText())
+        // 🔴 BOTH_LOSE 는 LOSE 로 접히지 않는다 — 카드 pill 이 따로 그린다.
+        assertEquals("BOTH_LOSE", card.path("myResult").asText())
+    }
 
     private fun detailData() = ChallengeDetailData(
         challengeId = 7L,

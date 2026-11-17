@@ -5,6 +5,7 @@ import com.lwg.challenge.infra.jpa.auth.UserJpaRepository
 import com.lwg.challenge.infra.jpa.challenge.ChallengeJpaRepository
 import com.lwg.challenge.infra.jpa.contract.ContractJpaRepository
 import com.lwg.challenge.infra.jpa.friend.FriendshipJpaRepository
+import com.lwg.challenge.infra.jpa.friendrecord.FriendChallengeJpaRepository
 import com.lwg.challenge.infra.jpa.friendrecord.FriendRecordJpaRepository
 import com.lwg.challenge.infra.jpa.notification.NotificationJpaRepository
 import com.lwg.challenge.infra.jpa.ranking.LoserRankingJpaRepository
@@ -71,6 +72,10 @@ class ChallengeServerApplicationTests {
     // loser-ranking (T-B1) — LoserRankingRepositoryImpl / RankingService 의존성 충족용.
     @MockitoBean
     lateinit var loserRankingRepository: LoserRankingJpaRepository
+
+    // friend-record (T-B1) — FriendChallengeRepositoryImpl / FriendRecordService 의존성 충족용.
+    @MockitoBean
+    lateinit var friendChallengeRepository: FriendChallengeJpaRepository
 
     // KakaoOAuthClient는 실제로는 @Component라 생성되지만, 테스트 환경에서 네트워크 호출되면 안 되므로 mock.
     @MockitoBean
