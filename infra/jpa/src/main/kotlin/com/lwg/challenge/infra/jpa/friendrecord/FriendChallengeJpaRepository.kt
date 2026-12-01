@@ -14,44 +14,41 @@ import java.time.LocalDateTime
  * `ChallengeJpaRepository` 와 같은 엔티티를 보지만 CRUD 가 필요 없어 `Repository` 만 상속한다.
  * 왜 따로 두는지는 `FriendChallengeRepository` KDoc.
  *
- * 🔴 **네 쿼리의 두 사람 조건이 같아야 한다** — 스코어와 목록의 불변식이 이 조건의 동일성에 서 있다.
- * 조건은 *"두 사람이 모두 참가자인 챌린지"* 다(V15, group-challenge-schema). ①에서는 참가자가 2명뿐이라
- * 옛 양방향 OR 와 같은 집합이다.
+ * 🔴 **스코어(`findAllCompleted`)와 지난 목록(두 페이지 쿼리)의 두 사람 조건이 같아야 한다** — 불변식
+ * *"스코어 합 == 목록 건수"* 가 이 조건의 동일성에 서 있다. 조건은 *"두 사람이 모두 **서명한** 참가자"* 다
+ * (group-challenge 계약 §12 — 거절·제외된 사람의 행은 그 판의 당사자가 아니다). 1:1 종료 판은 둘 다 서명했으므로
+ * ①의 *"둘 다 참가자"* 와 같은 집합이다.
  * `status` 는 `ChallengeJpaRepository` 와 같은 이유로 리터럴이다(파라미터로 열면 조용히 빈 결과가 된다).
  */
 interface FriendChallengeJpaRepository : Repository<ChallengeEntity, Long> {
 
-    /**
-     * 반환 컬럼: 신청자 user_id(Long), 신청자 outcome(String), count(Long).
-     *
-     * 역할 기준 결과는 V15 이후 저장되지 않는다 — **신청자 행의 outcome** 을 집계하고, 구현체가
-     * `ChallengeVerdict.resultOf` 로 `CompletedResultCount.result` 를 되돌린다.
-     * 관점 환산(`CASE WHEN ... THEN 'WIN'`)을 SQL 에 쓰지 않는다 — `CompletedResultCount` KDoc.
-     */
-    @Query(
-        """
-        SELECT ch.userId, ch.outcome, COUNT(c)
-          FROM ChallengeEntity c, ChallengeParticipantEntity ch
-         WHERE c.id IN (SELECT p.challengeId FROM ChallengeParticipantEntity p WHERE p.userId = :me)
-           AND c.id IN (SELECT p.challengeId FROM ChallengeParticipantEntity p WHERE p.userId = :friendId)
-           AND ch.challengeId = c.id
-           AND ch.role = 'CHALLENGER'
-           AND c.status = 'COMPLETED'
-         GROUP BY ch.userId, ch.outcome
-        """,
-    )
-    fun countCompletedResults(
-        @Param("me") me: Long,
-        @Param("friendId") friendId: Long,
-    ): List<Array<Any?>>
-
-    /** 2차 키 `id` 는 deadline 동률에서 순서를 고정한다. */
+    /** 스코어 집계용 — 두 사람 다 서명한 `COMPLETED` 전부. 집계는 구현체가 아니라 서비스의 `PairOutcome` 이다. */
     @Query(
         """
         SELECT c
           FROM ChallengeEntity c
-         WHERE c.id IN (SELECT p.challengeId FROM ChallengeParticipantEntity p WHERE p.userId = :me)
-           AND c.id IN (SELECT p.challengeId FROM ChallengeParticipantEntity p WHERE p.userId = :friendId)
+         WHERE c.id IN (SELECT p.challengeId FROM ChallengeParticipantEntity p WHERE p.userId = :me AND p.signedAt IS NOT NULL)
+           AND c.id IN (SELECT p.challengeId FROM ChallengeParticipantEntity p WHERE p.userId = :friendId AND p.signedAt IS NOT NULL)
+           AND c.status = 'COMPLETED'
+        """,
+    )
+    fun findAllCompleted(
+        @Param("me") me: Long,
+        @Param("friendId") friendId: Long,
+    ): List<ChallengeEntity>
+
+    /**
+     * 2차 키 `id` 는 deadline 동률에서 순서를 고정한다.
+     *
+     * 두 사람 조건이 *"서명"* 이 아니라 *"거절 안 함"* 인 유일한 쿼리다 — `PENDING` 에는 아직 응답 전인 사람이
+     * 있다. `IN_PROGRESS` 에서는 대기자가 0명이라 *"거절 안 함"* = *"서명함"* 이다(계약 §12).
+     */
+    @Query(
+        """
+        SELECT c
+          FROM ChallengeEntity c
+         WHERE c.id IN (SELECT p.challengeId FROM ChallengeParticipantEntity p WHERE p.userId = :me AND p.rejected = FALSE)
+           AND c.id IN (SELECT p.challengeId FROM ChallengeParticipantEntity p WHERE p.userId = :friendId AND p.rejected = FALSE)
            AND ((c.status = 'PENDING' AND c.deadline > :now) OR c.status = 'IN_PROGRESS')
          ORDER BY c.deadline ASC, c.id ASC
         """,
@@ -72,8 +69,8 @@ interface FriendChallengeJpaRepository : Repository<ChallengeEntity, Long> {
         """
         SELECT c
           FROM ChallengeEntity c
-         WHERE c.id IN (SELECT p.challengeId FROM ChallengeParticipantEntity p WHERE p.userId = :me)
-           AND c.id IN (SELECT p.challengeId FROM ChallengeParticipantEntity p WHERE p.userId = :friendId)
+         WHERE c.id IN (SELECT p.challengeId FROM ChallengeParticipantEntity p WHERE p.userId = :me AND p.signedAt IS NOT NULL)
+           AND c.id IN (SELECT p.challengeId FROM ChallengeParticipantEntity p WHERE p.userId = :friendId AND p.signedAt IS NOT NULL)
            AND c.status = 'COMPLETED'
          ORDER BY c.id DESC
         """,
@@ -92,8 +89,8 @@ interface FriendChallengeJpaRepository : Repository<ChallengeEntity, Long> {
         """
         SELECT c
           FROM ChallengeEntity c
-         WHERE c.id IN (SELECT p.challengeId FROM ChallengeParticipantEntity p WHERE p.userId = :me)
-           AND c.id IN (SELECT p.challengeId FROM ChallengeParticipantEntity p WHERE p.userId = :friendId)
+         WHERE c.id IN (SELECT p.challengeId FROM ChallengeParticipantEntity p WHERE p.userId = :me AND p.signedAt IS NOT NULL)
+           AND c.id IN (SELECT p.challengeId FROM ChallengeParticipantEntity p WHERE p.userId = :friendId AND p.signedAt IS NOT NULL)
            AND c.status = 'COMPLETED'
            AND c.id <= :nextChallengeId
          ORDER BY c.id DESC

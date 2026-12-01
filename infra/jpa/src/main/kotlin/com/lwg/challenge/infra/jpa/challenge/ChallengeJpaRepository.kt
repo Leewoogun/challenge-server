@@ -13,20 +13,25 @@ import java.time.LocalDateTime
 /**
  * challenges 테이블 CRUD. 모듈 외부에 노출되지 않음 (`ChallengeRepositoryImpl` 만 사용).
  *
- * users JOIN 이 필요한 받은 도전장 목록만 native query — 나머지는 JPQL.
+ * 전부 JPQL 이다. (받은 도전장 목록은 ①까지 신청자 닉네임을 users JOIN 하는 native 였다 — 그룹에서 다른 초대자까지
+ * 그려야 해 사람 정보를 서비스가 참가자 id 로 한 번에 조회하게 되면서 JPQL 로 바뀌었다.)
  * (`ChallengeEntity` 는 users 와 association 매핑이 없다. 도메인 순수성 유지를 위해 FK 를 Long 으로만 들고 있다.)
  *
  * ## "내 챌린지" 술어는 참가자 서브쿼리다 (V15, group-challenge-schema)
  *
  * 옛 `(challenger_id = :u OR opponent_id = :u)` 자리가 전부
- * `c.id IN (SELECT p.challengeId FROM ChallengeParticipantEntity p WHERE p.userId = :u)` 로 바뀌었다.
+ * `c.id IN (SELECT p.challengeId FROM ChallengeParticipantEntity p WHERE p.userId = :u ...)` 로 바뀌었다.
  * 역할을 묻는 곳(받은 도전장 = OPPONENT, 탈퇴 = CHALLENGER)만 `p.role` 조건이 붙는다.
+ *
+ * 🔴 그룹(②)부터는 참가자 행이 있다고 당사자가 아니다 — 거절·제외된 사람의 행이 진행 중·종료 챌린지에 남는다.
+ * 그래서 진행 중·종료를 묻는 술어는 **`p.signedAt IS NOT NULL`**(서명한 당사자)이다. 1:1 의 진행 중·종료는
+ * 두 사람 다 서명했으므로 ①과 같은 결과다.
  * 여기서 돌려주는 [ChallengeEntity] 에는 참가자가 없다 — 도메인 조립은 `ChallengeRepositoryImpl` 이 한다.
  */
 interface ChallengeJpaRepository : JpaRepository<ChallengeEntity, Long> {
 
     /**
-     * 잠금 단건 조회 — **기권 전용** (challenge-forfeit T-B3).
+     * 잠금 단건 조회 — **상태 전이 전용** (challenge-forfeit T-B3 기권 → group-challenge 수락·거절·지금 시작·취소).
      *
      * ⚠️ 실제로 나가는 SQL 은 `... where ce1_0.id=? for no key update` 다 —
      * Hibernate 6 PostgreSQL 방언의 `PESSIMISTIC_WRITE` 렌더링이다(실구동 로그 실측).
@@ -43,8 +48,8 @@ interface ChallengeJpaRepository : JpaRepository<ChallengeEntity, Long> {
     fun findByIdForUpdate(@Param("id") id: Long): ChallengeEntity?
 
     /**
-     * 현재 사용자가 challenger 또는 opponent 이면서 status 가 주어진 집합에 속한 챌린지를
-     * deadline 오름차순으로 반환.
+     * 현재 사용자가 **서명했고 기권하지 않은** 당사자이면서 status 가 주어진 집합에 속한 챌린지를
+     * deadline 오름차순으로 반환. "기권하지 않은" 근거는 `ChallengeRepository.findActiveByUser` KDoc.
      *
      * IN 절은 빈 컬렉션이면 Hibernate 가 빈 결과를 보장하지 않을 수 있어 호출부에서 가드.
      */
@@ -52,7 +57,8 @@ interface ChallengeJpaRepository : JpaRepository<ChallengeEntity, Long> {
         """
         SELECT c
           FROM ChallengeEntity c
-         WHERE c.id IN (SELECT p.challengeId FROM ChallengeParticipantEntity p WHERE p.userId = :userId)
+         WHERE c.id IN (SELECT p.challengeId FROM ChallengeParticipantEntity p
+                         WHERE p.userId = :userId AND p.signedAt IS NOT NULL AND p.forfeited = FALSE)
            AND c.status IN (:statuses)
          ORDER BY c.deadline ASC
         """,
@@ -76,7 +82,7 @@ interface ChallengeJpaRepository : JpaRepository<ChallengeEntity, Long> {
         """
         SELECT c
           FROM ChallengeEntity c
-         WHERE c.id IN (SELECT p.challengeId FROM ChallengeParticipantEntity p WHERE p.userId = :userId)
+         WHERE c.id IN (SELECT p.challengeId FROM ChallengeParticipantEntity p WHERE p.userId = :userId AND p.signedAt IS NOT NULL)
            AND c.status = 'COMPLETED'
            AND c.completedAt > :since
          ORDER BY c.completedAt DESC
@@ -144,7 +150,7 @@ interface ChallengeJpaRepository : JpaRepository<ChallengeEntity, Long> {
         """
         SELECT c
           FROM ChallengeEntity c
-         WHERE c.id IN (SELECT p.challengeId FROM ChallengeParticipantEntity p WHERE p.userId = :userId)
+         WHERE c.id IN (SELECT p.challengeId FROM ChallengeParticipantEntity p WHERE p.userId = :userId AND p.signedAt IS NOT NULL)
            AND c.status = 'COMPLETED'
            AND LEAST(c.challengeDate, CAST(c.completedAt AS LocalDate)) >= :monthStart
            AND LEAST(c.challengeDate, CAST(c.completedAt AS LocalDate)) < :nextMonthStart
@@ -170,7 +176,7 @@ interface ChallengeJpaRepository : JpaRepository<ChallengeEntity, Long> {
         """
         SELECT MIN(LEAST(c.challengeDate, CAST(c.completedAt AS LocalDate)))
           FROM ChallengeEntity c
-         WHERE c.id IN (SELECT p.challengeId FROM ChallengeParticipantEntity p WHERE p.userId = :userId)
+         WHERE c.id IN (SELECT p.challengeId FROM ChallengeParticipantEntity p WHERE p.userId = :userId AND p.signedAt IS NOT NULL)
            AND c.status = 'COMPLETED'
         """,
     )
@@ -200,8 +206,11 @@ interface ChallengeJpaRepository : JpaRepository<ChallengeEntity, Long> {
     ): List<ChallengeEntity>
 
     /**
-     * 받은 도전장 목록 — `내가 OPPONENT 참가자 AND status = 'PENDING' AND deadline > :now`.
-     * challenger 방향으로 users JOIN 하여 닉네임/프로필을 함께 가져온다 (쿼리 1건).
+     * 받은 도전장 목록 — `내가 아직 응답하지 않은 OPPONENT 참가자 AND status = 'PENDING' AND deadline > :now`.
+     *
+     * 🔴 "아직 응답하지 않은" = `signedAt IS NULL AND rejected = FALSE` (group-challenge). 1:1 에서는 PENDING 이면
+     * 상대가 항상 미응답이라 이 두 조건이 없어도 같았다. 그룹에서는 서명한 초대자가 PENDING 에 남는다 —
+     * 빠뜨리면 이미 서명한 도전장이 받은 도전장에 다시 뜬다.
      *
      * `deadline > :now` 가 lazy expiry 필터 — DB 의 status 는 PENDING 인 채로 두고 응답에서만 제외한다.
      * 마감 정각(`deadline = now`)은 아직 유효하므로 `>=` 가 아니라 `>` 를 쓴다
@@ -220,54 +229,54 @@ interface ChallengeJpaRepository : JpaRepository<ChallengeEntity, Long> {
      * `status = 'PENDING'` 인 채로 정상적으로 존재한다 — 조건을 빼면 **만료된 신청이 "대기 중"으로
      * 나간다.** 그건 `referencePending` 이 애초에 고치려던 버그의 재발이다.
      *
-     * **하나로 합치지 않은 이유**: 이쪽은 native 고 저쪽은 JPQL 이라 참가자를 묻는 형태부터 다르고
-     * (참가자 JOIN vs 참가자 서브쿼리), SELECT 절·정렬도 다르다. 합치려면 둘 중 하나를
-     * 상대 쪽 형태로 끌고 와야 하는데 그 편이 더 위험하다. 대신
+     * **하나로 합치지 않은 이유**: SELECT 절(엔티티 / id)·정렬·`id IN` 절이 다르다. 대신
      * **`ChallengeReceivedPredicateBindingTest` 가 두 쿼리 문자열을 묶어 놓는다** — 한쪽에서
      * 조건이 빠지면 그 테스트가 깨진다.
-     *
-     * 신청자 닉네임은 CHALLENGER 참가자 행을 거쳐 users 로 간다 (V15 — `challenges.challenger_id` 는 없다).
-     *
-     * native query 인 이유: ChallengeEntity ↔ UserEntity association 매핑이 없어 JPQL join 을 쓸 수 없다.
-     * (FriendshipJpaRepository 의 목록 쿼리들과 동일한 사유·스타일.)
-     *
-     * 반환 컬럼 순서: challenge_id(Long), challenger_id(Long), nickname(String),
-     * profile_image_url(String?), challenger_mission(String), bet_content(String),
-     * challenge_date(Date), deadline(Timestamp), created_at(Timestamp).
      */
     @Query(
-        value = """
-            SELECT
-              c.id                 AS challenge_id,
-              u.id                 AS challenger_id,
-              u.nickname           AS nickname,
-              u.profile_image_url  AS profile_image_url,
-              ch.mission           AS challenger_mission,
-              c.bet_content        AS bet_content,
-              c.challenge_date     AS challenge_date,
-              c.deadline           AS deadline,
-              c.created_at         AS created_at
-            FROM challenges c
-            JOIN challenge_participants me ON me.challenge_id = c.id
-            JOIN challenge_participants ch ON ch.challenge_id = c.id AND ch.role = 'CHALLENGER'
-            JOIN users u ON u.id = ch.user_id
-            WHERE me.user_id = :me
-              AND me.role = 'OPPONENT'
-              AND c.status = 'PENDING'
-              AND c.deadline > :now
-            ORDER BY c.created_at DESC
+        """
+        SELECT c
+          FROM ChallengeEntity c
+         WHERE c.id IN (SELECT p.challengeId FROM ChallengeParticipantEntity p
+                         WHERE p.userId = :me AND p.role = 'OPPONENT'
+                           AND p.signedAt IS NULL AND p.rejected = FALSE)
+           AND c.status = 'PENDING'
+           AND c.deadline > :now
+         ORDER BY c.createdAt DESC
         """,
-        nativeQuery = true,
     )
     fun findReceivedPending(
         @Param("me") me: Long,
         @Param("now") now: LocalDateTime,
-    ): List<Array<Any?>>
+    ): List<ChallengeEntity>
+
+    /**
+     * 시작 대기 — 내가 **서명한** `PENDING` ∧ 마감 전, `id DESC` (group-challenge 계약 §8).
+     *
+     * [findReceivedPending] 의 짝이다 — 같은 lazy expiry(`deadline > :now`), 반대 응답(서명함 / 아직 안 함).
+     * 신청자는 생성 시 서명하므로 1:1 보낸 도전장도 여기 걸린다(G20).
+     * 정렬이 `created_at` 이 아니라 `id` 인 것은 ADR-0014 의 *"순서는 id"* 를 새 목록에 적용한 것이다.
+     */
+    @Query(
+        """
+        SELECT c
+          FROM ChallengeEntity c
+         WHERE c.id IN (SELECT p.challengeId FROM ChallengeParticipantEntity p
+                         WHERE p.userId = :userId AND p.signedAt IS NOT NULL)
+           AND c.status = 'PENDING'
+           AND c.deadline > :now
+         ORDER BY c.id DESC
+        """,
+    )
+    fun findWaitingByUser(
+        @Param("userId") userId: Long,
+        @Param("now") now: LocalDateTime,
+    ): List<ChallengeEntity>
 
     /**
      * [findReceivedPending] 의 **건별 판정판** — 주어진 id 중 이 사용자가 응답 대기 중인 것의 id 만.
      *
-     * `OPPONENT 참가자가 :opponentId AND id IN :ids AND status = 'PENDING' AND deadline > :now`.
+     * `:opponentId 가 아직 응답하지 않은 OPPONENT 참가자 AND id IN :ids AND status = 'PENDING' AND deadline > :now`.
      * 알림 목록이 `referencePending` 을 채울 때 페이지당 **1회** 부른다.
      *
      * ## 🔴 WHERE 절 3개가 [findReceivedPending] 과 **같아야 한다 — 그게 요구사항이다**
@@ -279,9 +288,7 @@ interface ChallengeJpaRepository : JpaRepository<ChallengeEntity, Long> {
      * 어긋나면 나는 증상: *"알림은 탭되는데 홈 '받은 도전장'엔 그 카드가 없다"* 또는 그 반대.
      * 🔴 **조용히 틀린다** — 두 쿼리 다 성공하고 응답도 200 이라 예외도 로그도 남지 않는다.
      *
-     * **하나로 합치지 않은 이유**: 저쪽은 native 고 이쪽은 JPQL 이라 참가자를 묻는 형태부터 다르고
-     * (참가자 JOIN vs 참가자 서브쿼리), SELECT 절·정렬도 다르다 (저쪽은 users JOIN 한
-     * 목록, 이쪽은 id 만). 조건이 겹칠 뿐 쿼리는 같은 것이 아니다. 대신
+     * **하나로 합치지 않은 이유**: SELECT 절·정렬이 다르다(저쪽은 엔티티 목록, 이쪽은 id 만). 대신
      * **`ChallengeReceivedPredicateBindingTest` 가 두 쿼리 문자열을 묶어 놓는다** — 한쪽에서
      * 조건이 빠지면 그 테스트가 깨진다.
      *
@@ -295,8 +302,7 @@ interface ChallengeJpaRepository : JpaRepository<ChallengeEntity, Long> {
      * `status` 를 리터럴로 박은 것은 [findRecentlyCompletedByUser] 와 같은 판단이다 — 이 조회는
      * `PENDING` 만 의미가 있고, 파라미터로 열어 두면 다른 값이 흘러들어 **조용히 빈 결과**가 된다.
      *
-     * JPQL 인 이유: users JOIN 이 필요 없다. 여기서 필요한 것은 **id 뿐**이라 엔티티를 물어 올
-     * 이유도 없다 (`SELECT c.id`).
+     * 필요한 것은 **id 뿐**이라 엔티티를 물어 올 이유가 없다 (`SELECT c.id`).
      *
      * IN 절 빈 컬렉션 가드는 [findActiveByUser]·[findDueByStatus] 와 같은 이유로 호출부에 있다.
      */
@@ -305,7 +311,8 @@ interface ChallengeJpaRepository : JpaRepository<ChallengeEntity, Long> {
         SELECT c.id
           FROM ChallengeEntity c
          WHERE c.id IN (SELECT p.challengeId FROM ChallengeParticipantEntity p
-                         WHERE p.userId = :opponentId AND p.role = 'OPPONENT')
+                         WHERE p.userId = :opponentId AND p.role = 'OPPONENT'
+                           AND p.signedAt IS NULL AND p.rejected = FALSE)
            AND c.id IN (:ids)
            AND c.status = 'PENDING'
            AND c.deadline > :now

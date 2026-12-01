@@ -1,10 +1,17 @@
 package com.lwg.challenge.service.challenge
 
+import com.lwg.challenge.domain.challenge.opponentId
+import com.lwg.challenge.domain.challenge.result
+import com.lwg.challenge.domain.challenge.opponentMission
+import com.lwg.challenge.domain.challenge.challengerMission
 import com.lwg.challenge.core.challenge.KstDeadlineCalculator
 import com.lwg.challenge.domain.challenge.Challenge
+import com.lwg.challenge.domain.challenge.opponent
+import com.lwg.challenge.domain.challenge.oneOnOne
 import com.lwg.challenge.domain.challenge.ChallengeRepository
 import com.lwg.challenge.domain.challenge.ChallengeStatus
-import com.lwg.challenge.domain.challenge.ReceivedChallenge
+import com.lwg.challenge.domain.challenge.ParticipantResponse
+import com.lwg.challenge.domain.challenge.ParticipantRole
 import com.lwg.challenge.domain.contract.Contract
 import com.lwg.challenge.domain.contract.ContractRepository
 import com.lwg.challenge.domain.common.ResponseCode
@@ -230,7 +237,7 @@ class ChallengeCommandServiceTest {
         seedUsersAndFriendship()
 
         val ok = service().createSigned(me, friend, "가".repeat(100), "커피", TODAY)
-        assertEquals(100, ok.challengerMission.length)
+        assertEquals(100, ok.challengerMission!!.length)
 
         challenges.clear()
         val e = assertThrows<BusinessException> {
@@ -255,7 +262,7 @@ class ChallengeCommandServiceTest {
 
         val created = service().createSigned(me, friend, "  " + "가".repeat(100) + "  ", "커피", TODAY)
 
-        assertEquals(100, created.challengerMission.length)
+        assertEquals(100, created.challengerMission!!.length)
     }
 
     // ─── create: 중복 제한 없음 (결정 G12, group-challenge-schema) ─────
@@ -680,10 +687,12 @@ class ChallengeCommandServiceTest {
         val created = service().createSigned(me, friend, "운동", "커피", TODAY)
 
         val contract = contracts.findByChallengeId(created.id!!)!!
-        assertEquals(VALID_SIGNATURE, contract.challengerSignatureData)
-        assertNotNull(contract.challengerSignedAt)
-        assertNull(contract.opponentSignatureData, "상대 서명은 수락 전까지 비어 있어야 한다")
-        assertNull(contract.opponentSignedAt)
+        // 서명은 계약서가 아니라 참가자에 있다 (group-challenge).
+        val stored = challenges.findById(created.id!!)!!
+        assertEquals(VALID_SIGNATURE, stored.challenger.signatureData)
+        assertNotNull(stored.challenger.signedAt)
+        assertNull(stored.opponent.signatureData, "상대 서명은 수락 전까지 비어 있어야 한다")
+        assertNull(stored.opponent.signedAt)
         assertFalse(contract.isFinalized)
         assertTrue(contract.content.isNotBlank(), "계약서 본문이 렌더돼야 한다")
     }
@@ -697,8 +706,9 @@ class ChallengeCommandServiceTest {
         val accepted = service().acceptSigned(me, id, "책 30페이지", opponentSig)
 
         val contract = contracts.findByChallengeId(id)!!
-        assertEquals(opponentSig, contract.opponentSignatureData)
-        assertNotNull(contract.opponentSignedAt)
+        val stored = challenges.findById(id)!!
+        assertEquals(opponentSig, stored.opponent.signatureData)
+        assertNotNull(stored.opponent.signedAt)
         assertTrue(contract.isFinalized)
         // is_finalized 가 true 가 된 시점에만 IN_PROGRESS (spec 수용 기준)
         assertEquals(ChallengeStatus.IN_PROGRESS, accepted.status)
@@ -779,7 +789,7 @@ class ChallengeCommandServiceTest {
 
         val created = service().createSigned(me, friend, "운동", "커피", TODAY, sig)
 
-        assertEquals(sig, contracts.findByChallengeId(created.id!!)!!.challengerSignatureData)
+        assertEquals(sig, challenges.findById(created.id!!)!!.challenger.signatureData)
     }
 
     @Test
@@ -934,7 +944,7 @@ class ChallengeCommandServiceTest {
     private fun ChallengeCommandService.createSigned(
         me: Long, opponentId: Long, myMission: String, betContent: String, challengeDate: String,
         signature: String = VALID_SIGNATURE,
-    ) = create(me, opponentId, myMission, betContent, challengeDate, signature)
+    ) = create(me, listOf(opponentId), myMission, betContent, challengeDate, signature, rejectRule = null)
 
     private fun ChallengeCommandService.acceptSigned(
         me: Long, challengeId: Long, myMission: String, signature: String = VALID_SIGNATURE,
@@ -961,7 +971,7 @@ class ChallengeCommandServiceTest {
         opponentId: Long,
         status: ChallengeStatus,
         challengeDate: LocalDate,
-    ) = Challenge(
+    ) = oneOnOne(
         id = id,
         challengerId = challengerId,
         opponentId = opponentId,
@@ -980,7 +990,7 @@ class ChallengeCommandServiceTest {
 
 // ─── in-memory fakes ─────────────────────────────────────────────
 
-private class FakeChallengeRepository : ChallengeRepository {
+internal class FakeChallengeRepository : ChallengeRepository {
     private val store = LinkedHashMap<Long, Challenge>()
     private var nextId = 1L
 
@@ -994,7 +1004,7 @@ private class FakeChallengeRepository : ChallengeRepository {
 
     override fun findActiveByUser(userId: Long, statuses: Collection<ChallengeStatus>): List<Challenge> =
         store.values
-            .filter { (it.challengerId == userId || it.opponentId == userId) && it.status in statuses }
+            .filter { c -> c.participantOf(userId)?.let { it.signedAt != null && !it.forfeited } == true && c.status in statuses }
             .sortedBy { it.deadline }
 
     /** 홈 목록 전용 — 이 테스트가 다루는 경로가 아니다 (`ActiveChallengeServiceTest` 소관). */
@@ -1022,27 +1032,26 @@ private class FakeChallengeRepository : ChallengeRepository {
             .filter { it.status in statuses && it.deadline <= now }
             .sortedBy { it.deadline }
 
-    override fun findReceivedPending(opponentId: Long, now: LocalDateTime): List<ReceivedChallenge> =
+    /** JPQL 의 사본 — 내가 아직 응답하지 않은 초대(WAITING) + PENDING + 마감 전, created_at DESC. */
+    override fun findReceivedPending(opponentId: Long, now: LocalDateTime): List<Challenge> =
         store.values
-            .filter {
-                it.opponentId == opponentId &&
-                    it.status == ChallengeStatus.PENDING &&
-                    it.deadline > now
+            .filter { c ->
+                c.participantOf(opponentId)
+                    ?.let { it.role == ParticipantRole.OPPONENT && it.response == ParticipantResponse.WAITING } == true &&
+                    c.status == ChallengeStatus.PENDING &&
+                    c.deadline > now
             }
             .sortedByDescending { it.createdAt }
-            .map {
-                ReceivedChallenge(
-                    challengeId = it.id!!,
-                    challengerId = it.challengerId,
-                    challengerNickname = "챌린저${it.challengerId}",
-                    challengerProfileImageUrl = null,
-                    challengerMission = it.challengerMission,
-                    betContent = it.betContent,
-                    challengeDate = it.challengeDate,
-                    deadline = it.deadline,
-                    createdAt = it.createdAt,
-                )
+
+    /** JPQL 의 사본 — 내가 서명한 PENDING + 마감 전, id DESC. */
+    override fun findWaitingByUser(userId: Long, now: LocalDateTime): List<Challenge> =
+        store.values
+            .filter { c ->
+                c.participantOf(userId)?.response == ParticipantResponse.SIGNED &&
+                    c.status == ChallengeStatus.PENDING &&
+                    c.deadline > now
             }
+            .sortedByDescending { it.id }
 
     /** 알림 목록의 `referencePending` 전용 — 신청/수락/거절 경로는 부르지 않는다. */
     override fun findPendingReceivedIdsIn(
@@ -1068,7 +1077,7 @@ private class FakeChallengeRepository : ChallengeRepository {
     override fun deletePendingSentBy(userId: Long): Int = 0
 }
 
-private class FakeFriendshipRepository : FriendshipRepository {
+internal class FakeFriendshipRepository : FriendshipRepository {
     private val store = mutableListOf<Friendship>()
 
     fun put(f: Friendship) {
@@ -1099,7 +1108,7 @@ private class FakeFriendshipRepository : FriendshipRepository {
     }
 }
 
-private class FakeUserRepository : UserRepository {
+internal class FakeUserRepository : UserRepository {
     private val store = LinkedHashMap<Long, User>()
 
     fun put(u: User) {
@@ -1127,7 +1136,7 @@ private class FakeUserRepository : UserRepository {
  * ⚠️ `AFTER_COMMIT` 의미를 흉내내지 **않는다** — 발행 즉시 기록한다. 트랜잭션 경계는 이 단위
  * 테스트에 존재하지 않으므로, 여기서 알 수 있는 것은 *무엇을 발행했는가* 뿐이다.
  */
-private class RecordingEventPublisher : ApplicationEventPublisher {
+internal class RecordingEventPublisher : ApplicationEventPublisher {
 
     private val published = mutableListOf<Any>()
 
@@ -1141,7 +1150,7 @@ private class RecordingEventPublisher : ApplicationEventPublisher {
     fun clear() = published.clear()
 }
 
-private class FakeVerificationRepository : VerificationRepository {
+internal class FakeVerificationRepository : VerificationRepository {
     private val store = mutableListOf<Verification>()
     private var nextId = 1L
 
@@ -1174,7 +1183,7 @@ private class FakeVerificationRepository : VerificationRepository {
 }
 
 
-private class FakeContractRepository : ContractRepository {
+internal class FakeContractRepository : ContractRepository {
     private val store = LinkedHashMap<Long, Contract>()
     private var nextId = 1L
 

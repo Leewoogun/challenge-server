@@ -6,7 +6,9 @@ import java.time.LocalDateTime
 /**
  * **특정 친구와의** 챌린지 읽기 포트 — 친구 전적 화면 전용 (friend-record T-B1·T-B2).
  *
- * 세 조회 모두 두 사람 사이를 **양방향**으로 본다 — 내가 건 것과 친구가 건 것이 모두 잡힌다.
+ * 세 조회 모두 두 사람 사이를 **양방향**으로 보고, 🔴 **두 사람이 다 `SIGNED`** 인 판만 센다
+ * (group-challenge 계약 §12) — 그룹에서 한쪽이 거절·제외됐으면 그 판은 두 사람의 판이 아니다.
+ * 진행 중의 `PENDING` 만 예외로 *"둘 다 `REJECTED` 가 아님"* 이다(아직 응답 전인 사람이 있을 수 있다).
  *
  * ## 🔴 왜 [com.lwg.challenge.domain.challenge.ChallengeRepository] 에 얹지 않았나
  *
@@ -26,10 +28,13 @@ import java.time.LocalDateTime
 interface FriendChallengeRepository {
 
     /**
-     * 두 사람 사이 `COMPLETED` 를 `(신청자, 신청자 outcome)` 으로 GROUP BY 한 건수 — 역할 기준 `result` 는
-     * 신청자 outcome 에서 되돌린다(V15). 기권 건 포함(기권도 `COMPLETED` + 결과). 0건이면 빈 목록.
+     * 두 사람 사이 `COMPLETED` **전부** — 스코어 집계용, 순서 무관.
+     *
+     * ①까지는 `(신청자, outcome)` GROUP BY 건수였다. 그룹(G6)에서는 스코어가 **쌍 결과**라 저장된 참가자
+     * `outcome` 으로 셀 수 없고(그룹 승자 둘은 쌍으로는 무승부) 판마다 쌍의 인증 여부로 다시 판정해야 해서,
+     * 집계를 SQL 에서 [PairOutcome] 으로 옮겼다. 한 쌍의 종료 판 수는 두 사람의 활동량에 묶인다.
      */
-    fun countCompletedResults(me: Long, friendId: Long): List<CompletedResultCount>
+    fun findAllCompleted(me: Long, friendId: Long): List<Challenge>
 
     /**
      * 진행 중 — `(PENDING AND deadline > :now) OR IN_PROGRESS`, `deadline ASC, id ASC`.

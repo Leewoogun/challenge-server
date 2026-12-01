@@ -2,15 +2,18 @@ package com.lwg.challenge.service.friendrecord
 
 import com.lwg.challenge.domain.challenge.Challenge
 import com.lwg.challenge.domain.challenge.ChallengeStatus
-import com.lwg.challenge.domain.challenge.ChallengeVerdict
 import com.lwg.challenge.domain.challenge.Outcome
+import com.lwg.challenge.domain.challenge.ParticipantResponse
 import com.lwg.challenge.domain.common.exception.OneButtonDialogException
 import com.lwg.challenge.domain.friend.FriendshipRepository
 import com.lwg.challenge.domain.friend.FriendshipStatus
 import com.lwg.challenge.domain.friendrecord.FriendChallengeRepository
+import com.lwg.challenge.domain.friendrecord.PairOutcome
 import com.lwg.challenge.domain.user.User
 import com.lwg.challenge.domain.user.UserRepository
 import com.lwg.challenge.domain.user.UserStatus
+import com.lwg.challenge.domain.verification.VerificationRepository
+import com.lwg.challenge.domain.verification.VerificationStatus
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
 import java.time.Clock
@@ -21,15 +24,13 @@ import java.time.LocalDateTime
  * 친구와의 전적 — 스코어·진행 중([getRecord]) / 지난 챌린지 커서 목록([getChallenges])
  * (friend-record T-B1·T-B2, api-contract §1·§2).
  *
- * ## 🔴 스코어는 `challenges` 직접 집계 + [ChallengeVerdict.outcomeFor] 투영이다
+ * ## 🔴 스코어는 원천(참가자 행) 집계 + **쌍 결과**([PairOutcome], G6)다
  *
- * `friend_records` 를 읽지 않는다 — `losses` 가 `LOSE` 와 `BOTH_LOSE` 를 합쳐 세서, `friendWins` 와
- * `bothLose` 를 가르려면 `bothLose = (A→B).losses − (B→A).wins` 라는 **판정 규칙 밖의 파생식**이
- * 필요하다. 근거 전문은 계약 §1 *"스코어 출처"*.
+ * `friend_records` 를 읽지 않는다(V15 에서 삭제, G14). 근거 전문은 friend-record 계약 §1 *"스코어 출처"*.
  *
- * 각 집계 행을 **내 관점과 친구 관점 각각으로** `outcomeFor` 에 넣는다. `friendWins` 는 *"내 LOSE 의 수"*
- * 가 아니라 *"친구 관점 WIN 의 수"* 다 — 1:1 에서 둘이 같다는 것은 `outcomeFor` 의 성질이지 여기서
- * 새로 세울 규칙이 아니다. 그 성질이 깨지면 불변식 테스트(`FriendRecordServiceTest`)가 잡는다.
+ * 각 판을 **내 관점과 친구 관점 각각으로** 센다. `friendWins` 는 *"내 LOSE 의 수"* 가 아니라 *"친구 관점 WIN 의
+ * 수"* 다 — 쌍 판정에서 둘이 같다는 것은 판정 함수의 성질이지 여기서 새로 세울 규칙이 아니다. 그 성질이 깨지면
+ * 불변식 테스트(`FriendRecordServiceTest`)가 잡는다.
  *
  * ## 접근 규칙 — 한 문구 705
  *
@@ -42,6 +43,8 @@ class FriendRecordService(
     private val userRepository: UserRepository,
     private val friendshipRepository: FriendshipRepository,
     private val friendChallengeRepository: FriendChallengeRepository,
+    /** 쌍 판정(G6)의 입력 — 그 판에서 누가 인증했는가. */
+    private val verificationRepository: VerificationRepository,
     private val clock: Clock,
 ) {
 
@@ -59,7 +62,7 @@ class FriendRecordService(
             ongoing = friendChallengeRepository
                 // 만료 판정 기준 — 주입된 Clock(KST) 이 정본이다.
                 .findOngoing(me, friendId, LocalDateTime.now(clock))
-                .map { it.toOngoingView(me) },
+                .map { it.toOngoingView(me, friendId) },
         )
     }
 
@@ -70,9 +73,11 @@ class FriendRecordService(
         // 🔴 size + 1 — 초과분 1건의 존재가 곧 "다음 페이지가 있다" 다 (`NotificationQueryService` 와 같은 방식).
         val rows: List<Challenge> = friendChallengeRepository.findCompletedPage(me, friendId, nextChallengeId, size + 1)
         val hasMore: Boolean = rows.size > size
+        val page = rows.take(size)
+        val verified = verifiedUsersByChallenge(page)
 
         return FriendChallengePage(
-            challenges = rows.take(size).map { it.toCompletedView(me) },
+            challenges = page.map { it.toCompletedView(me, friendId, verified[it.id].orEmpty()) },
             // 🔴 값은 **초과분 1건(= 다음 페이지 첫 항목)의 id** — 이번 페이지 마지막 id 가 아니다.
             //    isPageEnd 는 이 값에서 파생된다([FriendChallengePage.isPageEnd]) — 끝 신호의 출처는 hasMore 하나다.
             nextChallengeId = if (hasMore) {
@@ -96,56 +101,73 @@ class FriendRecordService(
         return friend
     }
 
+    /**
+     * 🔴 스코어는 **쌍 결과**(G6)다 — 지난 목록 카드의 `myResult` 와 같은 함수([PairOutcome])·같은 술어의 집합이라
+     * *"스코어 합 == 목록 건수"* 가 구조로 성립한다. 그룹 결과(참가자 `outcome`)를 세면 그룹 승자 둘이 서로를
+     * 이긴 판이 된다.
+     */
     private fun scoreOf(me: Long, friendId: Long): FriendScore {
+        val completed = friendChallengeRepository.findAllCompleted(me, friendId)
+        val verified = verifiedUsersByChallenge(completed)
         var myWins = 0
         var friendWins = 0
         var draws = 0
         var bothLose = 0
-        friendChallengeRepository.countCompletedResults(me, friendId).forEach { row ->
-            val iAmChallenger: Boolean = row.challengerId == me
-            // 🔴 환산은 outcomeFor 호출이 전부다 — 승패 규칙을 여기 `when (result)` 로 다시 쓰지 않는다.
-            when (ChallengeVerdict.outcomeFor(row.result, isChallenger = iAmChallenger)) {
-                Outcome.WIN -> myWins += row.count
-                Outcome.DRAW -> draws += row.count
-                Outcome.BOTH_LOSE -> bothLose += row.count
+        completed.forEach { c ->
+            val (mine, friends) = PairOutcome.of(c, me, friendId, verified[c.id].orEmpty())
+            when (mine) {
+                Outcome.WIN -> myWins++
+                Outcome.DRAW -> draws++
+                Outcome.BOTH_LOSE -> bothLose++
                 // 내 패배는 친구 관점에서 센다(아래) — 여기서 세면 같은 건을 두 번 다루게 된다.
                 Outcome.LOSE -> Unit
             }
-            if (ChallengeVerdict.outcomeFor(row.result, isChallenger = !iAmChallenger) == Outcome.WIN) {
-                friendWins += row.count
-            }
+            if (friends == Outcome.WIN) friendWins++
         }
         return FriendScore(myWins = myWins, friendWins = friendWins, draws = draws, bothLose = bothLose)
     }
 
-    private fun Challenge.toOngoingView(me: Long): FriendOngoingView {
-        val sentByMe: Boolean = challengerId == me
+    /**
+     * 챌린지별 인증한 사람. **3명 이상 판만** 조회한다 — 2명 판은 저장된 outcome 이 곧 쌍 결과라 쓰지 않는다
+     * ([PairOutcome] KDoc). 3명 이상이 없으면 쿼리를 걸지 않는다.
+     */
+    private fun verifiedUsersByChallenge(challenges: List<Challenge>): Map<Long?, Set<Long>> {
+        val groupIds = challenges.filter { it.signed.size > 2 }.mapNotNull { it.id }
+        if (groupIds.isEmpty()) return emptyMap()
+        return verificationRepository.findAllByChallengeIds(groupIds)
+            .filter { it.status == VerificationStatus.VERIFIED }
+            .groupBy({ it.challengeId as Long? }, { it.userId })
+            .mapValues { (_, ids) -> ids.toSet() }
+    }
+
+    private fun Challenge.toOngoingView(me: Long, friendId: Long): FriendOngoingView {
         return FriendOngoingView(
             challengeId = id ?: error("영속화된 challenge 의 id 는 null 일 수 없습니다"),
             status = status,
-            sentByMe = sentByMe,
+            sentByMe = challengerId == me,
+            // 진행 중 목록은 거절자를 싣지 않으므로 SIGNED 또는 WAITING 이다.
+            myResponse = checkNotNull(participantOf(me)) { "조회된 challenge 의 참가자가 아니다 (challengeId=$id)" }.response,
             deadline = deadline,
-            // opponentMission 은 수락 때 채워진다 — PENDING 이면 null 이고 그게 계약값이다(빈 문자열로 바꾸지 않는다).
-            myMission = if (sentByMe) challengerMission else opponentMission,
-            friendMission = if (sentByMe) opponentMission else challengerMission,
+            // 미션은 서명 때 채워진다 — 아직 서명 전이면 null 이고 그게 계약값이다(빈 문자열로 바꾸지 않는다).
+            myMission = participantOf(me)?.mission,
+            friendMission = participantOf(friendId)?.mission,
             bet = betContent,
+            participantCount = participants.count { !it.rejected },
         )
     }
 
-    private fun Challenge.toCompletedView(me: Long): FriendChallengeView {
+    private fun Challenge.toCompletedView(me: Long, friendId: Long, verifiedUserIds: Set<Long>): FriendChallengeView {
         val challengeId: Long = id ?: error("영속화된 challenge 의 id 는 null 일 수 없습니다")
-        val isChallenger: Boolean = challengerId == me
-        // COMPLETED 는 수락을 거쳤다 — opponentMission 이 비면 데이터 이상이고, 보관함과 같이 빈 문자열로 둔다
-        // (`ChallengeHistoryService` 와 같은 처리).
-        val acceptedOpponentMission: String = opponentMission.orEmpty()
-        val result = result ?: error("COMPLETED 인 challenge 의 result 는 null 일 수 없습니다: id=$challengeId")
         return FriendChallengeView(
             challengeId = challengeId,
             challengeDate = challengeDate,
-            myMission = if (isChallenger) challengerMission else acceptedOpponentMission,
-            friendMission = if (isChallenger) acceptedOpponentMission else challengerMission,
+            // COMPLETED 는 둘 다 서명을 거쳤다 — 미션이 비면 데이터 이상이고, 보관함과 같이 빈 문자열로 둔다.
+            myMission = participantOf(me)?.mission.orEmpty(),
+            friendMission = participantOf(friendId)?.mission.orEmpty(),
             bet = betContent,
-            myResult = ChallengeVerdict.outcomeFor(result, isChallenger),
+            // 🔴 쌍 결과(G6) — 스코어와 같은 함수다. 그룹 결과를 그리면 스코어 합과 목록이 어긋난다(design §6.2).
+            myResult = PairOutcome.of(this, me, friendId, verifiedUserIds).first,
+            participantCount = signed.size,
         )
     }
 
@@ -180,10 +202,17 @@ data class FriendOngoingView(
     val status: ChallengeStatus,
     /** 내가 challenger 인가. 앱이 미션 null 로 방향을 역산하지 않게 하는 값이다. */
     val sentByMe: Boolean,
+    /**
+     * 내 응답 — `SIGNED` | `WAITING` (G27). 탭 목적지: `WAITING` 이면 맹세 화면, 그 외는 상세. 그룹에서는 *"내가 신청자가
+     * 아니다"* 가 *"내가 서명할 차례다"* 를 뜻하지 않아 `sentByMe` 만으로는 목적지가 정해지지 않는다.
+     */
+    val myResponse: ParticipantResponse,
     val deadline: LocalDateTime,
     val myMission: String?,
     val friendMission: String?,
     val bet: String,
+    /** 나 포함, 거절자 제외 인원 (group-challenge 계약 §12). 1:1 = 2. */
+    val participantCount: Int,
 )
 
 data class FriendChallengePage(
@@ -205,5 +234,8 @@ data class FriendChallengeView(
     val myMission: String,
     val friendMission: String,
     val bet: String,
+    /** 그 친구와의 **쌍 결과** (G6). */
     val myResult: Outcome,
+    /** 그 판의 서명한 당사자 수. 3 이상이면 카드에 `{n}명 챌린지` 라벨 (design §6.2). */
+    val participantCount: Int,
 )

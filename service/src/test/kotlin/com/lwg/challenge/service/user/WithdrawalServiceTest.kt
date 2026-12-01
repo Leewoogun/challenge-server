@@ -3,9 +3,9 @@ package com.lwg.challenge.service.user
 import com.lwg.challenge.domain.auth.KakaoServerException
 import com.lwg.challenge.domain.auth.KakaoUnlinkPort
 import com.lwg.challenge.domain.challenge.Challenge
+import com.lwg.challenge.domain.challenge.oneOnOne
 import com.lwg.challenge.domain.challenge.ChallengeRepository
 import com.lwg.challenge.domain.challenge.ChallengeStatus
-import com.lwg.challenge.domain.challenge.ReceivedChallenge
 import com.lwg.challenge.domain.common.ResponseCode
 import com.lwg.challenge.domain.common.exception.DialogException
 import com.lwg.challenge.domain.friend.Friend
@@ -146,7 +146,7 @@ class WithdrawalServiceTest {
         status: ChallengeStatus,
     ) {
         challenges.put(
-            Challenge(
+            oneOnOne(
                 id = id,
                 challengerId = challengerId,
                 opponentId = opponentId,
@@ -611,7 +611,8 @@ private class RecordingChallengeRepository : ChallengeRepository {
     ): List<Challenge> = emptyList()
 
     override fun findEarliestArchivedDate(userId: Long): LocalDate? = null
-    override fun findReceivedPending(opponentId: Long, now: LocalDateTime): List<ReceivedChallenge> = emptyList()
+    override fun findReceivedPending(opponentId: Long, now: LocalDateTime): List<Challenge> = emptyList()
+    override fun findWaitingByUser(userId: Long, now: LocalDateTime): List<Challenge> = emptyList()
     override fun findDueByStatus(statuses: Collection<ChallengeStatus>, now: LocalDateTime): List<Challenge> =
         emptyList()
 

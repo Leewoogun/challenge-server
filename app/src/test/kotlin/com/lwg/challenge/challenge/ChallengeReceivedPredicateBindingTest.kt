@@ -47,7 +47,7 @@ import org.springframework.data.jpa.repository.Query
  */
 class ChallengeReceivedPredicateBindingTest {
 
-    /** 홈 '받은 도전장' — native. */
+    /** 홈 '받은 도전장' — JPQL (group-challenge 에서 native 에서 바뀌었다). */
     private val receivedPendingSql: String = queryOf("findReceivedPending")
 
     /** 알림 `referencePending` — JPQL. */
@@ -104,6 +104,29 @@ class ChallengeReceivedPredicateBindingTest {
             pattern = Regex("""userid\s*=\s*:"""),
             subject = "참가자 = 요청자 (native: me.user_id / JPQL: p.userId)",
             why = "빠지면 남이 받은 신청까지 내 것으로 집힌다",
+            transform = ::fold,
+        )
+    }
+
+    // ─── 4. 아직 응답하지 않음 (group-challenge) ─────────────────
+
+    /**
+     * 🔴 그룹에서는 서명한 초대자가 `PENDING` 에 남는다. 두 술어 모두 *"내가 **아직 응답하지 않은**"* 을 걸어야 한다 —
+     * 한쪽에서 빠지면 이미 서명한 도전장이 받은 도전장에 다시 뜨거나(홈), 알림에서 "수락하기" 가 살아 있는데 누르면
+     * *"이미 맹세를 마친"* 이 뜬다(알림). 1:1 에서는 PENDING 이면 상대가 항상 미응답이라 이 조건이 없어도 같았다.
+     */
+    @Test
+    fun `두 쿼리 모두 미서명과 미거절을 건다 - 빠지면 이미 응답한 초대가 대기 중으로 나간다`() {
+        assertBothMatch(
+            pattern = Regex("""signedat\s+is\s+null"""),
+            subject = "signedAt IS NULL",
+            why = "빠지면 서명한 초대가 «응답 대기» 로 집힌다",
+            transform = ::fold,
+        )
+        assertBothMatch(
+            pattern = Regex("""rejected\s*=\s*false"""),
+            subject = "rejected = FALSE",
+            why = "빠지면 거절한 초대가 «응답 대기» 로 집힌다",
             transform = ::fold,
         )
     }

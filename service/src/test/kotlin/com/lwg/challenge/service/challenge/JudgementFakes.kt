@@ -1,9 +1,9 @@
 package com.lwg.challenge.service.challenge
 
+import com.lwg.challenge.domain.challenge.opponentId
 import com.lwg.challenge.domain.challenge.Challenge
 import com.lwg.challenge.domain.challenge.ChallengeRepository
 import com.lwg.challenge.domain.challenge.ChallengeStatus
-import com.lwg.challenge.domain.challenge.ReceivedChallenge
 import com.lwg.challenge.domain.userrecord.UserRecord
 import com.lwg.challenge.domain.photo.PhotoStorage
 import com.lwg.challenge.domain.userrecord.UserRecordRepository
@@ -101,7 +101,8 @@ internal class FakeChallenges : ChallengeRepository {
 
     override fun findEarliestArchivedDate(userId: Long): LocalDate? = null
 
-    override fun findReceivedPending(opponentId: Long, now: LocalDateTime): List<ReceivedChallenge> = emptyList()
+    override fun findReceivedPending(opponentId: Long, now: LocalDateTime): List<Challenge> = emptyList()
+    override fun findWaitingByUser(userId: Long, now: LocalDateTime): List<Challenge> = emptyList()
 
     /** 알림 목록의 `referencePending` 전용 — 배치 판정 경로는 부르지 않는다. */
     override fun findPendingReceivedIdsIn(

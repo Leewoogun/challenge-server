@@ -1,11 +1,13 @@
 package com.lwg.challenge.service.verification
 
+import com.lwg.challenge.domain.challenge.opponentId
+import com.lwg.challenge.domain.challenge.opponent
 import com.lwg.challenge.core.time.KstTime
 import com.lwg.challenge.domain.challenge.Challenge
+import com.lwg.challenge.domain.challenge.oneOnOne
 import com.lwg.challenge.domain.challenge.ChallengeRepository
-import com.lwg.challenge.domain.challenge.ChallengeResult
+import com.lwg.challenge.domain.challenge.PairResult
 import com.lwg.challenge.domain.challenge.ChallengeStatus
-import com.lwg.challenge.domain.challenge.ReceivedChallenge
 import com.lwg.challenge.domain.common.exception.OneButtonDialogException
 import com.lwg.challenge.domain.common.exception.SnackbarException
 import com.lwg.challenge.domain.notification.NotificationType
@@ -73,7 +75,19 @@ class VerificationServiceTest {
     private val clock = MutableClock(Instant.parse("2026-08-14T06:32:10Z"), KstTime.ZONE)
 
     private val submitWorker = VerificationSubmitTransactionalWorker(challenges, verifications, photos, clock, events)
-    private val service = VerificationService(challenges, verifications, users, photos, submitWorker)
+    private val service = VerificationService(challenges, verifications, photos, submitWorker)
+
+    /**
+     * 조회 결과를 옛 `me`/`opponent` 모양으로 읽는 테스트 어휘 (group-challenge). 조회는 상세(`ChallengeDetailService`)에
+     * 합쳐져 [VerificationService.viewsOf] 가 참가자별 지도를 낸다 — 권한 검사는 상세 몫이라 여기엔 없다.
+     * 인증 행이 없는 쪽은 null 이다.
+     */
+    private data class Views(val me: PartyVerificationView?, val opponent: PartyVerificationView?)
+
+    private fun views(viewer: Long): Views {
+        val all = service.viewsOf(CHALLENGE_ID, users.findAllByIds(listOf(CHALLENGER, OPPONENT)))
+        return Views(me = all[viewer], opponent = all[if (viewer == CHALLENGER) OPPONENT else CHALLENGER])
+    }
 
     private companion object {
         const val CHALLENGE_ID = 7L
@@ -112,7 +126,7 @@ class VerificationServiceTest {
         updatedAt = LocalDateTime.of(2026, 8, 1, 0, 0),
     )
 
-    private fun challenge(status: ChallengeStatus) = Challenge(
+    private fun challenge(status: ChallengeStatus) = oneOnOne(
         id = CHALLENGE_ID,
         challengerId = CHALLENGER,
         opponentId = OPPONENT,
@@ -454,8 +468,19 @@ class VerificationServiceTest {
     fun `상대가 기권해 끝난 챌린지에는 인증을 제출할 수 없다`() {
         // 기권이 남기는 상태: COMPLETED + result + forfeited_by. 사진은 한 장도 저장되지 않는다.
         challenges.put(
-            challenge(ChallengeStatus.COMPLETED).copy(
-                result = ChallengeResult.CHALLENGER_WIN,
+            oneOnOne(
+                id = CHALLENGE_ID,
+                challengerId = CHALLENGER,
+                opponentId = OPPONENT,
+                challengerMission = "운동 1시간",
+                opponentMission = "책 30쪽",
+                betContent = "커피 사기",
+                challengeDate = LocalDate.of(2026, 8, 14),
+                deadline = LocalDateTime.of(2026, 8, 15, 0, 0),
+                status = ChallengeStatus.COMPLETED,
+                result = PairResult.CHALLENGER_WIN,
+                createdAt = LocalDateTime.of(2026, 8, 14, 9, 0),
+                completedAt = null,
                 forfeitedBy = OPPONENT,
             ),
         )
@@ -464,6 +489,41 @@ class VerificationServiceTest {
 
         assertEquals(VerificationService.MSG_NOT_IN_PROGRESS, e.message)
         assertTrue(photos.stored.isEmpty(), "거부된 요청은 디스크에 아무것도 남기지 않는다")
+    }
+
+    /**
+     * 🔴 그룹에서는 기권해도 챌린지가 `IN_PROGRESS` 로 계속될 수 있다(G4 — 남은 사람이 2명 이상). 기권자의 결과는 이미
+     * LOSE 로 확정됐으므로 **그 뒤의 인증을 받지 않는다** — 받으면 기권자가 "인증한 사람" 으로 판정 입력에 섞일 자리가
+     * 생긴다. 1:1 은 기권 즉시 `COMPLETED` 라 위의 상태 검사가 먼저 막는다.
+     */
+    @Test
+    fun `진행 중 그룹에서 기권한 사람은 인증을 제출할 수 없다`() {
+        challenges.put(challenge(ChallengeStatus.IN_PROGRESS).updateParticipant(CHALLENGER) { it.copy(forfeited = true) })
+
+        val e = assertThrows<OneButtonDialogException> { service.submit(CHALLENGER, CHALLENGE_ID, JPEG) }
+
+        assertEquals(VerificationService.MSG_FORFEITED, e.message)
+        assertTrue(photos.stored.isEmpty(), "거부된 요청은 디스크에 아무것도 남기지 않는다")
+    }
+
+    /** 진행 중 그룹에서 거절·제외된 참가자 행은 당사자가 아니다 — 제3자와 같은 문구다. */
+    @Test
+    fun `진행 중인데 서명하지 않은 참가자는 제출할 수 없다`() {
+        challenges.put(challenge(ChallengeStatus.IN_PROGRESS).updateParticipant(OPPONENT) { it.copy(signedAt = null, signatureData = null, rejected = true) })
+
+        val e = assertThrows<SnackbarException> { service.submit(OPPONENT, CHALLENGE_ID, JPEG) }
+
+        assertEquals(VerificationService.MSG_NOT_MINE, e.message)
+    }
+
+    /** 🔴 1:1 동작 유지 — 수락 전 상대가 부르면 지금처럼 "진행 중인 챌린지만" 이 먼저 나간다. */
+    @Test
+    fun `1대1 수락 전 상대의 제출은 여전히 진행 중 아님이다`() {
+        challenges.put(challenge(ChallengeStatus.PENDING))
+
+        val e = assertThrows<OneButtonDialogException> { service.submit(OPPONENT, CHALLENGE_ID, JPEG) }
+
+        assertEquals(VerificationService.MSG_NOT_IN_PROGRESS, e.message)
     }
 
     /**
@@ -520,57 +580,45 @@ class VerificationServiceTest {
     // ─── 조회 (T-B3) ─────────────────────────────────────────────
 
     @Test
-    fun `조회는 요청자 기준으로 뒤집어 준다`() {
+    fun `조회는 참가자 userId 로 각자의 인증을 준다`() {
         service.submit(CHALLENGER, CHALLENGE_ID, JPEG)
 
-        val asOpponent = service.getVerifications(OPPONENT, CHALLENGE_ID)
-        assertEquals(OPPONENT, asOpponent.me.userId)
-        assertEquals(CHALLENGER, asOpponent.opponent.userId)
-        assertEquals(VerificationStatus.PENDING, asOpponent.me.status)
-        assertEquals(VerificationStatus.VERIFIED, asOpponent.opponent.status)
+        val all = service.viewsOf(CHALLENGE_ID, users.findAllByIds(listOf(CHALLENGER, OPPONENT)))
 
-        val asChallenger = service.getVerifications(CHALLENGER, CHALLENGE_ID)
-        assertEquals(CHALLENGER, asChallenger.me.userId)
-        assertEquals(OPPONENT, asChallenger.opponent.userId)
-        assertEquals(VerificationStatus.VERIFIED, asChallenger.me.status)
-        assertEquals(VerificationStatus.PENDING, asChallenger.opponent.status)
+        assertEquals(setOf(CHALLENGER, OPPONENT), all.keys)
+        assertEquals(VerificationStatus.VERIFIED, all.getValue(CHALLENGER).status)
+        assertEquals(VerificationStatus.PENDING, all.getValue(OPPONENT).status)
     }
 
     /**
      * 🔴 `photoUrl` 은 **만료 없는 고정 상대 경로**다 (2026-08-18 2차 결정 — 조회 서명 URL 폐기).
-     * 상대 경로 · 소문자 party · 쿼리 없음. 앱이 자기 baseUrl 에 붙여 쓴다.
+     * 상대 경로 · 쿼리 없음. 앱이 자기 baseUrl 에 붙여 쓴다. 마지막 조각은 **userId** 다(group-challenge —
+     * 역할 이름으로는 N명 중 한 사람을 가리키지 못한다).
      */
     @Test
     fun `VERIFIED 인 쪽만 만료 없는 상대 경로를 받는다`() {
         service.submit(CHALLENGER, CHALLENGE_ID, JPEG)
 
-        val view = service.getVerifications(OPPONENT, CHALLENGE_ID)
+        val view = views(OPPONENT)
 
-        assertEquals("/api/v1/challenges/$CHALLENGE_ID/photos/challenger", view.opponent.photoUrl)
-        assertNotNull(view.opponent.verifiedAt)
-        assertNull(view.me.photoUrl, "아직 안 올린 쪽에는 경로가 없다")
+        assertEquals("/api/v1/challenges/$CHALLENGE_ID/photos/$CHALLENGER", view.opponent!!.photoUrl)
+        assertNotNull(view.opponent!!.verifiedAt)
+        assertNull(view.me!!.photoUrl, "아직 안 올린 쪽에는 경로가 없다")
     }
 
-    /** 반대쪽도 같은 규칙 — opponent 가 인증하면 opponent 경로가 나간다. */
+    /** 반대쪽도 같은 규칙 — opponent 가 인증하면 opponent 의 userId 경로가 나간다. */
     @Test
     fun `opponent 가 인증하면 opponent 경로가 나간다`() {
         service.submit(OPPONENT, CHALLENGE_ID, JPEG)
 
-        val view = service.getVerifications(CHALLENGER, CHALLENGE_ID)
+        val view = views(CHALLENGER)
 
-        assertEquals("/api/v1/challenges/$CHALLENGE_ID/photos/opponent", view.opponent.photoUrl)
-        assertNull(view.me.photoUrl)
+        assertEquals("/api/v1/challenges/$CHALLENGE_ID/photos/$OPPONENT", view.opponent!!.photoUrl)
+        assertNull(view.me!!.photoUrl)
     }
 
-    /** 🔴 spec 수용 기준: *"당사자가 아니면 사진을 볼 수 없다 — 제3자 요청은 거부된다."* */
-    @Test
-    fun `제3자는 조회할 수 없다`() {
-        service.submit(CHALLENGER, CHALLENGE_ID, JPEG)
-
-        val e = assertThrows<SnackbarException> { service.getVerifications(STRANGER, CHALLENGE_ID) }
-
-        assertEquals(VerificationService.MSG_NOT_MINE, e.message)
-    }
+    // 🔴 `제3자는 조회할 수 없다` 는 상세로 옮겨 갔다 — 조회 권한 검사가 `ChallengeDetailService.getDetail` 에 있다
+    //    (`ChallengeDetailControllerTest` 의 제3자 케이스가 같은 문구를 본다, group-challenge 계약 §6).
 
     /**
      * 조회는 `IN_PROGRESS` 를 요구하지 않는다 — 챌린지가 끝난 뒤에도 *"그때 뭘 올렸는지"* 는
@@ -581,23 +629,23 @@ class VerificationServiceTest {
         service.submit(CHALLENGER, CHALLENGE_ID, JPEG)
         challenges.put(challenge(ChallengeStatus.COMPLETED))
 
-        val view = service.getVerifications(CHALLENGER, CHALLENGE_ID)
+        val view = views(CHALLENGER)
 
-        assertEquals(VerificationStatus.VERIFIED, view.me.status)
-        assertNotNull(view.me.photoUrl)
+        assertEquals(VerificationStatus.VERIFIED, view.me!!.status)
+        assertNotNull(view.me!!.photoUrl)
     }
 
-    /** row 자체가 없으면 PENDING 으로 간주한다 (`Verification` KDoc). */
+    /**
+     * row 자체가 없으면(시작 전) **항목이 없다** — 상세가 `verification: null` 로 낸다(계약 §2).
+     * group-challenge 이전에는 *"양쪽 다 PENDING"* 으로 채워 냈는데, N명에서는 거절·대기자까지 PENDING 이 되어
+     * "인증할 차례" 와 "참가하지 않음" 이 구분되지 않는다.
+     */
     @Test
-    fun `row 가 없으면 양쪽 다 PENDING 으로 나간다`() {
+    fun `row 가 없으면 항목이 없다`() {
         verifications.clear()
         challenges.put(challenge(ChallengeStatus.PENDING))
 
-        val view = service.getVerifications(CHALLENGER, CHALLENGE_ID)
-
-        assertEquals(VerificationStatus.PENDING, view.me.status)
-        assertEquals(VerificationStatus.PENDING, view.opponent.status)
-        assertNull(view.me.photoUrl)
+        assertTrue(service.viewsOf(CHALLENGE_ID, emptyMap()).isEmpty())
     }
 
     // ─── photoDeleted (mypage T-B1 부록 A) ───────────────────────
@@ -617,22 +665,22 @@ class VerificationServiceTest {
         verifications.clearPhotoKeysByUserId(CHALLENGER)
         users.put(user(CHALLENGER, UserStatus.DELETED))
 
-        val view = service.getVerifications(OPPONENT, CHALLENGE_ID)
+        val view = views(OPPONENT)
 
-        assertTrue(view.opponent.photoDeleted, "탈퇴로 지워진 사진은 photoDeleted = true 여야 한다")
+        assertTrue(view.opponent!!.photoDeleted, "탈퇴로 지워진 사진은 photoDeleted = true 여야 한다")
         // 기존 필드의 의미는 하나도 바뀌지 않는다 — 순수 추가다.
-        assertEquals(VerificationStatus.VERIFIED, view.opponent.status)
-        assertNull(view.opponent.photoUrl, "key 가 없으므로 경로도 없다")
+        assertEquals(VerificationStatus.VERIFIED, view.opponent!!.status)
+        assertNull(view.opponent!!.photoUrl, "key 가 없으므로 경로도 없다")
     }
 
     @Test
     fun `사진이 살아 있으면 photoDeleted 가 false 다`() {
         service.submit(CHALLENGER, CHALLENGE_ID, JPEG)
 
-        val view = service.getVerifications(OPPONENT, CHALLENGE_ID)
+        val view = views(OPPONENT)
 
-        assertEquals(false, view.opponent.photoDeleted)
-        assertNotNull(view.opponent.photoUrl)
+        assertEquals(false, view.opponent!!.photoDeleted)
+        assertNotNull(view.opponent!!.photoUrl)
     }
 
     /**
@@ -648,11 +696,11 @@ class VerificationServiceTest {
         verifications.clearPhotoKeysByUserId(CHALLENGER)
         // users 는 그대로 ACTIVE 다 — 탈퇴하지 않았는데 key 만 사라진 상태.
 
-        val view = service.getVerifications(OPPONENT, CHALLENGE_ID)
+        val view = views(OPPONENT)
 
         assertEquals(
             false,
-            view.opponent.photoDeleted,
+            view.opponent!!.photoDeleted,
             "탈퇴가 아닌 key 부재는 데이터 이상이다 — 탈퇴자 뒤에 숨기면 영영 발견하지 못한다",
         )
     }
@@ -662,10 +710,10 @@ class VerificationServiceTest {
     fun `PENDING 인 탈퇴자는 photoDeleted 가 false 다`() {
         users.put(user(OPPONENT, UserStatus.DELETED))
 
-        val view = service.getVerifications(CHALLENGER, CHALLENGE_ID)
+        val view = views(CHALLENGER)
 
-        assertEquals(VerificationStatus.PENDING, view.opponent.status)
-        assertEquals(false, view.opponent.photoDeleted, "올린 적이 없는 사진은 삭제된 것이 아니다")
+        assertEquals(VerificationStatus.PENDING, view.opponent!!.status)
+        assertEquals(false, view.opponent!!.photoDeleted, "올린 적이 없는 사진은 삭제된 것이 아니다")
     }
 
     // ─── AI 반려된 인증의 사진 (ai-verification) ─────────────────
@@ -685,11 +733,11 @@ class VerificationServiceTest {
         service.submit(CHALLENGER, CHALLENGE_ID, JPEG)
         rejectByAi(CHALLENGER)
 
-        val view = service.getVerifications(OPPONENT, CHALLENGE_ID)
+        val view = views(OPPONENT)
 
-        assertEquals(VerificationStatus.FAILED, view.opponent.status)
-        assertNotNull(view.opponent.photoUrl, "반려돼도 사진은 보여야 한다 — 판정의 근거다")
-        assertEquals(false, view.opponent.photoDeleted, "지워진 것이 아니라 반려된 것이다")
+        assertEquals(VerificationStatus.FAILED, view.opponent!!.status)
+        assertNotNull(view.opponent!!.photoUrl, "반려돼도 사진은 보여야 한다 — 판정의 근거다")
+        assertEquals(false, view.opponent!!.photoDeleted, "지워진 것이 아니라 반려된 것이다")
     }
 
     @Test
@@ -697,7 +745,7 @@ class VerificationServiceTest {
         service.submit(CHALLENGER, CHALLENGE_ID, JPEG)
         rejectByAi(CHALLENGER)
 
-        val result = service.readPhoto(OPPONENT, CHALLENGE_ID, VerificationParty.CHALLENGER)
+        val result = service.readPhoto(OPPONENT, CHALLENGE_ID, CHALLENGER)
 
         assertInstanceOf(PhotoReadResult.Found::class.java, result)
     }
@@ -711,11 +759,11 @@ class VerificationServiceTest {
     fun `미제출로 FAILED 가 된 건은 사진이 없다`() {
         markFailedWithoutPhoto(OPPONENT)
 
-        val view = service.getVerifications(CHALLENGER, CHALLENGE_ID)
+        val view = views(CHALLENGER)
 
-        assertEquals(VerificationStatus.FAILED, view.opponent.status)
-        assertNull(view.opponent.photoUrl)
-        assertEquals(false, view.opponent.photoDeleted)
+        assertEquals(VerificationStatus.FAILED, view.opponent!!.status)
+        assertNull(view.opponent!!.photoUrl)
+        assertEquals(false, view.opponent!!.photoDeleted)
     }
 
     /** 반려된 뒤 탈퇴하면 사진은 지워지고, 그건 *"반려"* 가 아니라 *"삭제"* 로 보여야 한다. */
@@ -726,10 +774,10 @@ class VerificationServiceTest {
         verifications.clearPhotoKeysByUserId(CHALLENGER)
         users.put(user(CHALLENGER, UserStatus.DELETED))
 
-        val view = service.getVerifications(OPPONENT, CHALLENGE_ID)
+        val view = views(OPPONENT)
 
         assertTrue(
-            view.opponent.photoDeleted,
+            view.opponent!!.photoDeleted,
             "status 가 FAILED 라는 이유로 '삭제됨' 을 놓치면 데이터 이상과 구분되지 않는다",
         )
     }
@@ -751,10 +799,10 @@ class VerificationServiceTest {
         service.submit(CHALLENGER, CHALLENGE_ID, JPEG)
         recordAiVerdict(CHALLENGER, VerdictOutcome.PASS, 0.97, "운동복 차림으로 헬스장에서 촬영된 사진입니다")
 
-        val view = service.getVerifications(OPPONENT, CHALLENGE_ID)
+        val view = views(OPPONENT)
 
-        assertNull(view.opponent.aiReason, "통과 사유가 반려 문구로 사용자에게 나가면 안 된다")
-        assertEquals(VerificationStatus.VERIFIED, view.opponent.status)
+        assertNull(view.opponent!!.aiReason, "통과 사유가 반려 문구로 사용자에게 나가면 안 된다")
+        assertEquals(VerificationStatus.VERIFIED, view.opponent!!.status)
     }
 
     /** 🔴 무키 상태(NoOp)의 제출 전건이 이 경로를 탄다 — 내부 운영 문구가 새면 안 된다. */
@@ -763,7 +811,7 @@ class VerificationServiceTest {
         service.submit(CHALLENGER, CHALLENGE_ID, JPEG)
         recordAiVerdict(CHALLENGER, VerdictOutcome.UNVERIFIABLE, 0.0, "AI 검증이 비활성 상태입니다 (API 키 미설정)")
 
-        assertNull(service.getVerifications(OPPONENT, CHALLENGE_ID).opponent.aiReason)
+        assertNull(views(OPPONENT).opponent!!.aiReason)
     }
 
     /** 🔴 예외 메시지가 사용자 화면에 나가는 경로를 막는다. */
@@ -772,7 +820,7 @@ class VerificationServiceTest {
         service.submit(CHALLENGER, CHALLENGE_ID, JPEG)
         recordAiVerdict(CHALLENGER, VerdictOutcome.ERROR, 0.0, "검증 중 예외: Connection reset by peer")
 
-        assertNull(service.getVerifications(OPPONENT, CHALLENGE_ID).opponent.aiReason)
+        assertNull(views(OPPONENT).opponent!!.aiReason)
     }
 
     @Test
@@ -780,7 +828,7 @@ class VerificationServiceTest {
         service.submit(CHALLENGER, CHALLENGE_ID, JPEG)
         recordAiVerdict(CHALLENGER, VerdictOutcome.UNCERTAIN, 0.9, "판단이 서지 않습니다")
 
-        assertNull(service.getVerifications(OPPONENT, CHALLENGE_ID).opponent.aiReason)
+        assertNull(views(OPPONENT).opponent!!.aiReason)
     }
 
     /**
@@ -794,10 +842,10 @@ class VerificationServiceTest {
         service.submit(CHALLENGER, CHALLENGE_ID, JPEG)
         recordAiVerdict(CHALLENGER, VerdictOutcome.REJECT, 0.79, "애매합니다")
 
-        val view = service.getVerifications(OPPONENT, CHALLENGE_ID)
+        val view = views(OPPONENT)
 
-        assertNull(view.opponent.aiReason, "통과시킨 건이므로 반려 사유가 아니다")
-        assertEquals(VerificationStatus.VERIFIED, view.opponent.status)
+        assertNull(view.opponent!!.aiReason, "통과시킨 건이므로 반려 사유가 아니다")
+        assertEquals(VerificationStatus.VERIFIED, view.opponent!!.status)
     }
 
     /** 반려 확정 건은 실린다 — 게이트가 전부 막아버리지 않았음을 고정한다. */
@@ -806,7 +854,7 @@ class VerificationServiceTest {
         service.submit(CHALLENGER, CHALLENGE_ID, JPEG)
         rejectByAi(CHALLENGER)
 
-        assertEquals("미션과 무관한 사진", service.getVerifications(OPPONENT, CHALLENGE_ID).opponent.aiReason)
+        assertEquals("미션과 무관한 사진", views(OPPONENT).opponent!!.aiReason)
     }
 
     /** 판정 로그만 심는다 — `status` 는 건드리지 않는다(반려가 아닌 경우를 만들기 위함). */
@@ -854,7 +902,7 @@ class VerificationServiceTest {
     fun `당사자는 상대 사진을 읽을 수 있다`() {
         service.submit(CHALLENGER, CHALLENGE_ID, JPEG)
 
-        val result = service.readPhoto(OPPONENT, CHALLENGE_ID, VerificationParty.CHALLENGER)
+        val result = service.readPhoto(OPPONENT, CHALLENGE_ID, CHALLENGER)
 
         assertTrue(result is PhotoReadResult.Found, "actual=$result")
         result as PhotoReadResult.Found
@@ -866,7 +914,7 @@ class VerificationServiceTest {
     fun `자기 사진도 읽을 수 있다`() {
         service.submit(CHALLENGER, CHALLENGE_ID, JPEG)
 
-        val result = service.readPhoto(CHALLENGER, CHALLENGE_ID, VerificationParty.CHALLENGER)
+        val result = service.readPhoto(CHALLENGER, CHALLENGE_ID, CHALLENGER)
 
         assertEquals(PhotoReadResult.Found(JPEG, "image/jpeg", etagOf(result)), result)
     }
@@ -878,10 +926,10 @@ class VerificationServiceTest {
     @Test
     fun `사진을 교체하면 ETag 가 바뀐다`() {
         service.submit(CHALLENGER, CHALLENGE_ID, JPEG)
-        val before = etagOf(service.readPhoto(OPPONENT, CHALLENGE_ID, VerificationParty.CHALLENGER))
+        val before = etagOf(service.readPhoto(OPPONENT, CHALLENGE_ID, CHALLENGER))
 
         service.submit(CHALLENGER, CHALLENGE_ID, JPEG + 0x33.toByte())
-        val after = etagOf(service.readPhoto(OPPONENT, CHALLENGE_ID, VerificationParty.CHALLENGER))
+        val after = etagOf(service.readPhoto(OPPONENT, CHALLENGE_ID, CHALLENGER))
 
         assertTrue(before != after, "교체 전후의 ETag 가 같으면 앱이 옛 사진을 계속 본다: $before")
     }
@@ -891,8 +939,8 @@ class VerificationServiceTest {
     fun `사진이 그대로면 ETag 도 그대로다`() {
         service.submit(CHALLENGER, CHALLENGE_ID, JPEG)
 
-        val first = etagOf(service.readPhoto(OPPONENT, CHALLENGE_ID, VerificationParty.CHALLENGER))
-        val second = etagOf(service.readPhoto(OPPONENT, CHALLENGE_ID, VerificationParty.CHALLENGER))
+        val first = etagOf(service.readPhoto(OPPONENT, CHALLENGE_ID, CHALLENGER))
+        val second = etagOf(service.readPhoto(OPPONENT, CHALLENGE_ID, CHALLENGER))
 
         assertEquals(first, second)
     }
@@ -902,7 +950,7 @@ class VerificationServiceTest {
     fun `ETag 에 저장소 key 가 그대로 실리지 않는다`() {
         val saved = service.submit(CHALLENGER, CHALLENGE_ID, JPEG)
 
-        val etag = etagOf(service.readPhoto(OPPONENT, CHALLENGE_ID, VerificationParty.CHALLENGER))
+        val etag = etagOf(service.readPhoto(OPPONENT, CHALLENGE_ID, CHALLENGER))
 
         assertTrue(!etag.contains(saved.photoUrl!!), "key 가 ETag 로 새 나갔다: $etag")
         assertTrue(etag.startsWith("\"") && etag.endsWith("\""), "ETag 는 큰따옴표로 감싼 값이다: $etag")
@@ -924,20 +972,20 @@ class VerificationServiceTest {
     fun `제3자 요청은 예외가 아니라 Forbidden 을 돌려준다 — BusinessException 이면 JSON 200 이 나간다`() {
         service.submit(CHALLENGER, CHALLENGE_ID, JPEG)
 
-        val result = service.readPhoto(STRANGER, CHALLENGE_ID, VerificationParty.CHALLENGER)
+        val result = service.readPhoto(STRANGER, CHALLENGE_ID, CHALLENGER)
 
         assertEquals(PhotoReadResult.Forbidden, result)
     }
 
     @Test
     fun `없는 챌린지는 NotFound 다`() {
-        assertEquals(PhotoReadResult.NotFound, service.readPhoto(CHALLENGER, 12345L, VerificationParty.CHALLENGER))
+        assertEquals(PhotoReadResult.NotFound, service.readPhoto(CHALLENGER, 12345L, CHALLENGER))
     }
 
     @Test
     fun `해당 party 가 아직 인증하지 않았으면 NotFound 다`() {
         // 아무도 제출하지 않았다 — 양쪽 다 PENDING.
-        val result = service.readPhoto(CHALLENGER, CHALLENGE_ID, VerificationParty.OPPONENT)
+        val result = service.readPhoto(CHALLENGER, CHALLENGE_ID, OPPONENT)
 
         assertEquals(PhotoReadResult.NotFound, result)
     }
@@ -948,13 +996,13 @@ class VerificationServiceTest {
         val saved = service.submit(CHALLENGER, CHALLENGE_ID, JPEG)
         photos.stored.remove(saved.photoUrl)
 
-        val result = service.readPhoto(OPPONENT, CHALLENGE_ID, VerificationParty.CHALLENGER)
+        val result = service.readPhoto(OPPONENT, CHALLENGE_ID, CHALLENGER)
 
         assertEquals(PhotoReadResult.NotFound, result)
     }
 
     /**
-     * 읽기는 `IN_PROGRESS` 를 요구하지 않는다 — 조회([VerificationService.getVerifications])와
+     * 읽기는 `IN_PROGRESS` 를 요구하지 않는다 — 조회([VerificationService.viewsOf])와
      * 같은 이유로, 끝난 챌린지의 사진도 보여야 한다.
      */
     @Test
@@ -962,7 +1010,7 @@ class VerificationServiceTest {
         service.submit(CHALLENGER, CHALLENGE_ID, JPEG)
         challenges.put(challenge(ChallengeStatus.COMPLETED))
 
-        val result = service.readPhoto(OPPONENT, CHALLENGE_ID, VerificationParty.CHALLENGER)
+        val result = service.readPhoto(OPPONENT, CHALLENGE_ID, CHALLENGER)
 
         assertEquals(PhotoReadResult.Found(JPEG, "image/jpeg", etagOf(result)), result)
     }
@@ -974,7 +1022,7 @@ class VerificationServiceTest {
     @Test
     fun `제3자에게는 인증 여부와 무관하게 Forbidden 이다`() {
         // 아무도 제출하지 않았다 — 당사자라면 NotFound 가 나올 상태.
-        val result = service.readPhoto(STRANGER, CHALLENGE_ID, VerificationParty.CHALLENGER)
+        val result = service.readPhoto(STRANGER, CHALLENGE_ID, CHALLENGER)
 
         assertEquals(PhotoReadResult.Forbidden, result)
     }
@@ -1046,7 +1094,8 @@ private class FakeChallengeRepository : ChallengeRepository {
     override fun findActiveByUser(userId: Long, statuses: Collection<ChallengeStatus>): List<Challenge> =
         store.values.filter { (it.challengerId == userId || it.opponentId == userId) && it.status in statuses }
 
-    override fun findReceivedPending(opponentId: Long, now: LocalDateTime): List<ReceivedChallenge> = emptyList()
+    override fun findReceivedPending(opponentId: Long, now: LocalDateTime): List<Challenge> = emptyList()
+    override fun findWaitingByUser(userId: Long, now: LocalDateTime): List<Challenge> = emptyList()
 
     /** 알림 목록 전용 — 이 테스트가 다루는 경로가 아니다 (`NotificationQueryServiceTest` 소관). */
     override fun findPendingReceivedIdsIn(

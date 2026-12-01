@@ -6,8 +6,13 @@ import com.lwg.challenge.controller.challenge.dto.CancelChallengeData
 import com.lwg.challenge.controller.challenge.dto.ChallengeDetailData
 import com.lwg.challenge.controller.challenge.dto.ChallengeDetailResponse
 import com.lwg.challenge.controller.challenge.dto.ContractDto
-import com.lwg.challenge.controller.challenge.dto.MyPartyDto
-import com.lwg.challenge.controller.challenge.dto.PartyDto
+import com.lwg.challenge.controller.challenge.dto.MemberDto
+import com.lwg.challenge.controller.challenge.dto.ParticipantDto
+import com.lwg.challenge.controller.challenge.dto.PartyVerificationDto
+import com.lwg.challenge.controller.challenge.dto.StartChallengeResponse
+import com.lwg.challenge.controller.challenge.dto.WaitingChallengeItem
+import com.lwg.challenge.controller.challenge.dto.WaitingChallengesData
+import com.lwg.challenge.controller.challenge.dto.WaitingChallengesResponse
 import com.lwg.challenge.controller.challenge.dto.CancelChallengeResponse
 import com.lwg.challenge.controller.challenge.dto.ChallengeCreateData
 import com.lwg.challenge.controller.challenge.dto.ChallengeCreateResponse
@@ -21,7 +26,6 @@ import com.lwg.challenge.controller.challenge.dto.ReceivedChallengesData
 import com.lwg.challenge.controller.challenge.dto.ReceivedChallengesResponse
 import com.lwg.challenge.controller.challenge.dto.RejectChallengeResponse
 import com.lwg.challenge.domain.challenge.Challenge
-import com.lwg.challenge.domain.challenge.ReceivedChallenge
 import com.lwg.challenge.domain.common.exception.SnackbarException
 import com.lwg.challenge.domain.common.exception.UnauthorizedException
 import com.lwg.challenge.service.challenge.ChallengeCommandService
@@ -29,7 +33,8 @@ import com.lwg.challenge.service.challenge.ChallengeDetailService
 import com.lwg.challenge.service.challenge.ChallengeForfeitService
 import com.lwg.challenge.service.challenge.ForfeitView
 import com.lwg.challenge.service.challenge.ChallengeDetailView
-import com.lwg.challenge.domain.challenge.ChallengeStatus
+import com.lwg.challenge.service.challenge.MemberView
+import com.lwg.challenge.service.challenge.ReceivedChallengeView
 import io.swagger.v3.oas.annotations.Operation
 import io.swagger.v3.oas.annotations.security.SecurityRequirement
 import io.swagger.v3.oas.annotations.tags.Tag
@@ -58,7 +63,7 @@ import java.time.temporal.ChronoUnit
  */
 @RestController
 @RequestMapping("/api/v1")
-@Tag(name = "Challenge", description = "챌린지 신청 / 수락 / 거절 / 취소")
+@Tag(name = "Challenge", description = "챌린지 신청 / 수락 / 거절 / 지금 시작 / 취소")
 class ChallengeCommandController(
     private val challengeCommandService: ChallengeCommandService,
     private val challengeDetailService: ChallengeDetailService,
@@ -67,9 +72,9 @@ class ChallengeCommandController(
 
     @GetMapping("/challenges/{id}")
     @Operation(
-        summary = "챌린지 상세 (계약서 + 양측 서명)",
-        description = "당사자만 조회 가능. 요청자 기준 me/opponent 로 반환한다 — " +
-            "myResult 는 내 시점 결과, forfeitedBy 는 ME/OPPONENT. 미서명 필드는 null.",
+        summary = "챌린지 상세 (계약서 + 참가자별 서명·인증·결과)",
+        description = "참가자(거절자 포함)만 조회 가능. participants 는 나 → 신청자 → 초대 순이다. " +
+            "outcome·canStartNow 는 서버 판정값이다. 인증 현황도 participants[].verification 에 실린다(별도 API 삭제).",
     )
     @SecurityRequirement(name = "bearerAuth")
     fun getDetail(
@@ -80,34 +85,39 @@ class ChallengeCommandController(
         return ChallengeDetailResponse(
             data = ChallengeDetailData(
                 challengeId = view.challengeId,
-                status = ChallengeStatus.valueOf(view.status),
-                // 요청자 시점으로 뒤집기는 서비스가 이미 끝냈다. COMPLETED 가 아니면 null.
-                myResult = view.myResult,
-                forfeitedBy = view.forfeitedBy,
+                status = view.status,
                 challengeDate = view.challengeDate,
                 deadline = view.deadline,
                 betContent = view.betContent,
-                me = MyPartyDto(
-                    nickname = view.me.nickname,
-                    profileImageUrl = view.me.profileImageUrl,
-                    mission = view.me.mission,
-                ),
-                opponent = PartyDto(
-                    userId = view.opponent.userId,
-                    nickname = view.opponent.nickname,
-                    profileImageUrl = view.opponent.profileImageUrl,
-                    mission = view.opponent.mission,
-                ),
-                contract = view.contract?.let {
-                    ContractDto(
-                        content = it.content,
-                        isFinalized = it.isFinalized,
-                        mySignature = it.mySignature,
-                        mySignedAt = it.mySignedAt,
-                        opponentSignature = it.opponentSignature,
-                        opponentSignedAt = it.opponentSignedAt,
+                rejectRule = view.rejectRule,
+                ruleSentence = view.ruleSentence,
+                canStartNow = view.canStartNow,
+                // 순서(나 → 신청자 → 초대 순)는 서비스가 이미 정했다.
+                participants = view.participants.map { p ->
+                    ParticipantDto(
+                        userId = p.userId,
+                        nickname = p.nickname,
+                        profileImageUrl = p.profileImageUrl,
+                        isMe = p.isMe,
+                        isChallenger = p.isChallenger,
+                        response = p.response,
+                        mission = p.mission,
+                        signature = p.signature,
+                        signedAt = p.signedAt?.truncatedTo(ChronoUnit.SECONDS),
+                        forfeited = p.forfeited,
+                        outcome = p.outcome,
+                        verification = p.verification?.let {
+                            PartyVerificationDto(
+                                status = it.status,
+                                photoUrl = it.photoUrl,
+                                verifiedAt = it.verifiedAt,
+                                photoDeleted = it.photoDeleted,
+                                aiReason = it.aiReason,
+                            )
+                        },
                     )
                 },
+                contract = view.contract?.let { ContractDto(content = it.content, isFinalized = it.isFinalized) },
             ),
         )
     }
@@ -115,9 +125,9 @@ class ChallengeCommandController(
     @PostMapping("/challenges")
     @Operation(
         summary = "챌린지 신청 (PENDING 생성)",
-        description = "친구에게 1:1 챌린지를 건다. 마감 날짜(challengeDate)는 KST 오늘 ~ 오늘+3개월. " +
-            "본인 불가 / ACCEPTED 친구만 / 같은 날짜 양방향 중복 불가. " +
-            "opponent_mission 은 null 로 생성되고 상대가 수락하며 채운다.",
+        description = "친구 1~4명에게 챌린지를 건다(본인 포함 최대 5명). 마감 날짜(challengeDate)는 KST 오늘 ~ 오늘+3개월. " +
+            "본인 불가 / 전원 ACCEPTED 친구 / 중복 id 불가. 중복 챌린지 제한은 없다(G12). " +
+            "초대받은 사람의 미션은 null 로 생성되고 각자 수락하며 채운다. rejectRule 은 3명 이상에서만 의미가 있다.",
     )
     @SecurityRequirement(name = "bearerAuth")
     fun create(
@@ -126,11 +136,16 @@ class ChallengeCommandController(
         val me = currentUserId()
         val created: Challenge = challengeCommandService.create(
             me = me,
-            opponentId = body.opponentId ?: throw SnackbarException(MSG_OPPONENT_REQUIRED),
+            // 빈 목록 검사는 service 가 한다(계약 §1 의 검사 순서). null·0 이하 원소는 존재하지 않는 상대와 같은 문구다 —
+            // 단일 opponentId 시절 `@Positive` 가 하던 입력 검증이다.
+            opponentIds = body.opponentIds.orEmpty().map { id ->
+                id?.takeIf { it > 0 } ?: throw SnackbarException(MSG_OPPONENT_REQUIRED)
+            },
             myMission = body.myMission.orEmpty(),
             betContent = body.betContent.orEmpty(),
             challengeDate = body.challengeDate ?: throw SnackbarException(MSG_DEADLINE_REQUIRED),
             signature = body.signature ?: throw SnackbarException(MSG_SIGNATURE_REQUIRED),
+            rejectRule = body.rejectRule,
         )
         return ChallengeCreateResponse(
             data = ChallengeCreateData(
@@ -145,23 +160,72 @@ class ChallengeCommandController(
     @GetMapping("/challenges/received")
     @Operation(
         summary = "받은 도전장 목록 (PENDING + 마감 미경과)",
-        description = "내가 opponent 인 PENDING 챌린지를 created_at DESC 로 반환. " +
+        description = "내가 아직 응답하지 않은 초대(PENDING)를 created_at DESC 로 반환. " +
             "마감 지난 건은 DB 에서 PENDING 인 채로 두고 응답에서만 제외한다 (lazy expiry).",
     )
     @SecurityRequirement(name = "bearerAuth")
     fun listReceived(): ReceivedChallengesResponse {
         val me = currentUserId()
-        val received: List<ReceivedChallenge> = challengeCommandService.listReceived(me)
+        val received: List<ReceivedChallengeView> = challengeCommandService.listReceived(me)
         return ReceivedChallengesResponse(
             data = ReceivedChallengesData(challenges = received.map { it.toDto() }),
         )
     }
 
+    @GetMapping("/challenges/waiting")
+    @Operation(
+        summary = "시작 대기 목록 (내가 서명한 PENDING + 마감 미경과)",
+        description = "신청자 포함, 내가 서명했고 아직 시작 전인 챌린지를 id DESC 로 반환한다 — 1:1 보낸 도전장 포함(G20). " +
+            "canStartNow 는 상세와 같은 서버 판정이다. 페이지네이션 없음(대상이 마감 전 PENDING 뿐).",
+    )
+    @SecurityRequirement(name = "bearerAuth")
+    fun listWaiting(): WaitingChallengesResponse {
+        val me = currentUserId()
+        val waiting = challengeCommandService.listWaiting(me)
+        return WaitingChallengesResponse(
+            data = WaitingChallengesData(
+                challenges = waiting.map { w ->
+                    WaitingChallengeItem(
+                        challengeId = w.challengeId,
+                        sentByMe = w.sentByMe,
+                        rejectRule = w.rejectRule,
+                        canStartNow = w.canStartNow,
+                        myMission = w.myMission,
+                        bet = w.bet,
+                        deadline = w.deadline,
+                        members = w.members.map { it.toDto() },
+                    )
+                },
+            ),
+        )
+    }
+
+    @PostMapping("/challenges/{id}/start")
+    @Operation(
+        summary = "지금 시작 (G9) → IN_PROGRESS",
+        description = "신청자만 · 남은 사람끼리(CONTINUE) 규칙 · 서명 2명 이상(신청자 포함) · 응답 대기자가 있을 때만 가능하다 " +
+            "(= 상세의 canStartNow). 응답하지 않은 사람은 거절 처리되고 남은 서명자로 시작한다. 요청 본문 없음. " +
+            "🔴 되돌릴 수 없다.",
+    )
+    @SecurityRequirement(name = "bearerAuth")
+    fun startNow(
+        @PathVariable("id") id: Long,
+    ): StartChallengeResponse {
+        val started: Challenge = challengeCommandService.startNow(me = currentUserId(), challengeId = id)
+        return StartChallengeResponse(
+            data = ChallengeStatusData(
+                challengeId = started.id ?: error("저장된 challenge 의 id 가 null 일 수 없습니다"),
+                status = started.status,
+            ),
+        )
+    }
+
     @PostMapping("/challenges/{id}/accept")
     @Operation(
-        summary = "받은 도전장 수락 + 내 미션 입력 → IN_PROGRESS",
-        description = "opponent 만 가능 + PENDING 만 가능 + 마감 전만 가능. " +
-            "단일 트랜잭션으로 status 전이와 verifications PENDING row 2건 생성이 함께 일어난다.",
+        summary = "받은 도전장 수락(= 서명) + 내 미션 입력",
+        description = "초대받은 사람 중 아직 응답하지 않은 사람만 + PENDING 만 + 마감 전만 가능. " +
+            "내 응답이 마지막이면 그 자리에서 시작한다(status=IN_PROGRESS, 서명자 전원의 인증 PENDING 생성). " +
+            "아직 대기자가 있으면 status=PENDING. 1:1 은 항상 IN_PROGRESS 다.",
     )
     @SecurityRequirement(name = "bearerAuth")
     fun accept(
@@ -185,8 +249,10 @@ class ChallengeCommandController(
 
     @PostMapping("/challenges/{id}/reject")
     @Operation(
-        summary = "받은 도전장 거절 → REJECTED",
-        description = "opponent 만 가능 + PENDING 만 가능 + 마감 전만 가능. row 는 보존한다.",
+        summary = "받은 도전장 거절",
+        description = "초대받은 사람 중 아직 응답하지 않은 사람만 + PENDING 만 + 마감 전만 가능. row 는 보존한다. " +
+            "status: REJECTED(파기 — CANCEL_ALL, 또는 남은 서명자가 2명 미만) / PENDING(나만 빠짐) / " +
+            "IN_PROGRESS(CONTINUE 에서 내 거절이 마지막 응답이라 남은 서명자로 시작). 1:1 은 항상 REJECTED 다.",
     )
     @SecurityRequirement(name = "bearerAuth")
     fun reject(
@@ -204,8 +270,9 @@ class ChallengeCommandController(
 
     @PostMapping("/challenges/{id}/forfeit")
     @Operation(
-        summary = "기권 → 즉시 COMPLETED (상대 승)",
-        description = "당사자만 + IN_PROGRESS 만 + **내가 아직 인증하지 않았을 때만** 가능. " +
+        summary = "기권 → 내 패배 즉시 확정 (남은 사람이 1명이면 그 사람 승리로 종료)",
+        description = "서명한 당사자만 + IN_PROGRESS 만 + 아직 기권하지 않았고 **내가 아직 인증하지 않았을 때만** 가능. " +
+            "남은 사람이 1명이면(1:1 은 항상) status=COMPLETED, 2명 이상이면 status=IN_PROGRESS 로 계속된다(G4). " +
             "요청 본문은 없다 — 기권자는 JWT 의 주체다. " +
             "성공하면 자정 배치를 기다리지 않고 그 자리에서 판정·전적 집계까지 끝난다. " +
             "🔴 상대의 인증 여부와 무관하게 상대가 이긴다 (기권은 \"상대에게 승리를 준다\" 는 선언이다). " +
@@ -221,11 +288,10 @@ class ChallengeCommandController(
             data = ForfeitChallengeData(
                 challengeId = view.challengeId,
                 status = view.status,
-                result = view.result,
                 myResult = view.myResult,
                 // 판정 시각은 Clock 에서 나노초가 붙는다. 계약이 밀리초·나노초를 금지하므로
                 // 다른 응답과 같은 자리에서 초 단위로 절삭한다.
-                completedAt = view.completedAt.truncatedTo(ChronoUnit.SECONDS),
+                completedAt = view.completedAt?.truncatedTo(ChronoUnit.SECONDS),
             ),
         )
     }
@@ -259,20 +325,31 @@ class ChallengeCommandController(
         }
     }
 
-    private fun ReceivedChallenge.toDto(): ReceivedChallengeItem = ReceivedChallengeItem(
+    private fun ReceivedChallengeView.toDto(): ReceivedChallengeItem = ReceivedChallengeItem(
         challengeId = challengeId,
         betContent = betContent,
         challengeDate = challengeDate,
         deadline = deadline,
         // 나노초 자릿수가 섞이지 않도록 초 단위 절삭 (api-contract 확정).
         createdAt = createdAt.truncatedTo(ChronoUnit.SECONDS),
-        // 받은 도전장은 내가 OPPONENT 참가자인 것만 조회되므로 challenger 가 곧 내 시점의 상대다.
+        // 받은 도전장의 `opponent` 는 1:1 때부터 "도전장을 보낸 사람" = 신청자다.
         opponent = ReceivedChallengeOpponentDto(
-            id = challengerId,
-            nickname = challengerNickname,
-            profileImageUrl = challengerProfileImageUrl,
+            id = challenger.userId,
+            nickname = challenger.nickname,
+            profileImageUrl = challenger.profileImageUrl,
             mission = challengerMission,
         ),
+        participantCount = participantCount,
+        rejectRule = rejectRule,
+        members = members.map { it.toDto() },
+    )
+
+    private fun MemberView.toDto(): MemberDto = MemberDto(
+        userId = person.userId,
+        nickname = person.nickname,
+        profileImageUrl = person.profileImageUrl,
+        isChallenger = isChallenger,
+        response = response,
     )
 
     companion object {

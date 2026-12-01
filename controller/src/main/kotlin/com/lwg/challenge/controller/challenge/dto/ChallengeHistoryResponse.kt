@@ -113,14 +113,11 @@ data class ChallengeHistoryDto(
      * 명시적으로 거부했다 — 받으면 앱이 특별 표시를 넣게 되고, 증거 보존 화면에서 그건
      * *"이 기록은 무효"* 로 읽힌다.
      */
-    @field:Schema(example = "민수")
-    val opponentNickname: String,
-
     @field:Schema(example = "오늘 운동 1시간 하기")
     val myMission: String,
 
-    @field:Schema(example = "책 30페이지 읽기")
-    val opponentMission: String,
+    @field:Schema(description = "서명한 나머지 전원, 신청자 → 초대 순. 1:1 = 1개 (group-challenge 계약 §11 — opponentNickname·opponentMission 대체)")
+    val others: List<ChallengeHistoryOtherDto>,
 
     @field:Schema(example = "커피 사기")
     val bet: String,
@@ -150,4 +147,12 @@ data class ChallengeHistoryDto(
      */
     @field:Schema(example = "WIN")
     val myResult: Outcome,
+)
+
+@Schema(description = "보관함 카드의 다른 당사자 한 명")
+data class ChallengeHistoryOtherDto(
+    @field:Schema(example = "민수", description = "탈퇴자는 \"탈퇴한 사용자\"")
+    val nickname: String,
+    @field:Schema(example = "책 30페이지 읽기")
+    val mission: String,
 )

@@ -178,7 +178,7 @@ class MissionVerificationRunner(
 
         val missionText = missionTextFor(challenge, verification.userId)
         if (missionText.isNullOrBlank()) {
-            // `IN_PROGRESS` 인데 미션이 없는 것은 데이터 이상이다 (opponentMission 은 수락 시 채워진다).
+            // `IN_PROGRESS` 인데 미션이 없는 것은 데이터 이상이다 (초대받은 사람의 미션은 수락 시 채워진다).
             // 조용히 넘기면 매 실행마다 다시 걸리므로, 판별 대상으로 삼되 아래에서 ERROR 로 기록해
             // ai_checked_at 을 남긴다 — 그래야 이상 사실이 컬럼에 박히고 재시도도 멈춘다.
             log.warn(
@@ -191,12 +191,8 @@ class MissionVerificationRunner(
         return Target.Verifiable(verification, photoKey, missionText)
     }
 
-    private fun missionTextFor(challenge: Challenge, userId: Long): String? = when (userId) {
-        challenge.challengerId -> challenge.challengerMission
-        challenge.opponentId -> challenge.opponentMission
-        // 당사자가 아닌 userId 의 verification row — 있을 수 없다. 대조 기준이 없으니 대상에서 뺀다.
-        else -> null
-    }
+    /** 참가자가 아닌 userId 의 verification row 는 있을 수 없다 — 대조 기준이 없으니 null(대상에서 뺀다). */
+    private fun missionTextFor(challenge: Challenge, userId: Long): String? = challenge.participantOf(userId)?.mission
 
     private sealed interface Target {
         data object NotApplicable : Target

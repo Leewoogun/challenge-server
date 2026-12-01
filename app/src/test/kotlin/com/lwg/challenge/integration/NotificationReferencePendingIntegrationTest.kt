@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import com.lwg.challenge.core.auth.JwtTokenProvider
 import com.lwg.challenge.core.time.KstTime
 import com.lwg.challenge.domain.challenge.Challenge
+import com.lwg.challenge.domain.challenge.oneOnOne
 import com.lwg.challenge.domain.challenge.ChallengeRepository
 import com.lwg.challenge.domain.challenge.ChallengeStatus
 import com.lwg.challenge.domain.notification.NotificationType
@@ -256,7 +257,7 @@ class NotificationReferencePendingIntegrationTest {
         challengeDate: LocalDate,
         deadline: LocalDateTime,
     ): Challenge = challengeRepository.save(
-        Challenge(
+        oneOnOne(
             id = null,
             challengerId = challengerId,
             opponentId = opponentId,

@@ -2,7 +2,7 @@ package com.lwg.challenge.service.challenge
 
 import com.lwg.challenge.domain.challenge.Challenge
 import com.lwg.challenge.domain.challenge.ChallengeRepository
-import com.lwg.challenge.domain.challenge.ChallengeVerdict
+import com.lwg.challenge.domain.challenge.ParticipantResponse
 import com.lwg.challenge.domain.challenge.Outcome
 import com.lwg.challenge.domain.common.exception.SnackbarException
 import com.lwg.challenge.domain.user.UserRepository
@@ -55,13 +55,13 @@ import java.time.YearMonth
  * **귀속 날짜 = `LEAST(challenge_date, completed_at 의 날짜)`** (2026-11-16, challenge-deadline-date 후속).
  * 정상 판정은 `challenge_date` 와 같고, 기권은 **기권한 날**이다. 근거·반례는
  * `ChallengeJpaRepository.findCompletedHistoryByUserInMonth` KDoc.
- *  3. users 일괄 조회 (상대방 N 명 닉네임) — **그 달이 비면 걸지 않는다**
+ *  3. users 일괄 조회 (다른 당사자 닉네임) — **그 달이 비면 걸지 않는다**
  *
  * 카드에 인증 상태를 그리지 않아 verifications 를 조회하지 않는다.
  *
  * 🔴 **그 근거였던 문장은 기권이 생기면서 더는 참이 아니다** (challenge-forfeit, 2026-09-05).
  * 원래 근거는 *"결과 4개가 양측 인증 상태를 유일하게 결정하므로 결과 하나가 인증 상태 두 개의
- * 정보를 전부 담는다"* 였는데, 기권이 들어오면서 [ChallengeVerdict.decide] 의 대응이
+ * 정보를 전부 담는다"* 였는데, 기권이 들어오면서 `ChallengeVerdict` 의 대응이
  * **일대일이 아니게 됐다** — `OPPONENT_WIN` 은 이제 *"challenger 만 미인증"* 일 수도,
  * *"challenger 가 기권했고 상대도 미인증"* 일 수도 있다.
  *
@@ -116,44 +116,35 @@ class ChallengeHistoryService(
 
     // ─── helpers ─────────────────────────────────────────────────
 
-    /** 카드 7필드의 산출 규칙은 1차 이후 **아무것도 바뀌지 않았다.** */
+    /** 카드의 산출 규칙 — `opponent*` 두 칸이 `others[]` 로 바뀐 것 외에 1차 이후 그대로다 (group-challenge 계약 §11). */
     private fun toViews(userId: Long, challenges: List<Challenge>): List<ChallengeHistoryView> {
         // 그 달이 비면 users 조회를 아예 걸지 않는다 — 조회할 상대가 없다.
         if (challenges.isEmpty()) return emptyList()
 
-        val opponentIds: Set<Long> = challenges.map { c ->
-            if (c.challengerId == userId) c.opponentId else c.challengerId
-        }.toSet()
-        val opponentsById = userRepository.findAllByIds(opponentIds)
+        val usersById = userRepository.findAllByIds(challenges.flatMap { c -> c.signed.map { it.userId } }.toSet())
 
         return challenges.map { c ->
             val challengeId: Long = c.id ?: error("영속화된 challenge 의 id 는 null 일 수 없습니다")
-            val isChallenger: Boolean = c.challengerId == userId
-            val opponentUserId: Long = if (isChallenger) c.opponentId else c.challengerId
-            // opponentMission 은 V5 이후 nullable — 상대가 수락하며 채운다. 여기서 다루는 것은
-            // COMPLETED(= 수락을 거친 상태)뿐이라 항상 non-null 이지만, 수동 시드 등으로 비어
-            // 있는 row 가 섞여도 응답이 깨지지 않도록 빈 문자열로 대체한다
-            // (`ActiveChallengeService` 와 같은 방어).
-            val acceptedOpponentMission: String = c.opponentMission.orEmpty()
-            // 🔴 탈퇴한 사용자는 row 가 남고 nickname 이 "탈퇴한 사용자" 로 익명화돼 있다
-            //    (mypage T-B2 — `WithdrawalService.ANONYMIZED_NICKNAME`). 그래서 여기 fallback 이
-            //    걸리는 것은 탈퇴가 아니라 **row 자체가 없는 데이터 이상**뿐이다.
-            val opponentNickname: String = opponentsById[opponentUserId]?.nickname ?: UNKNOWN_OPPONENT
-            // COMPLETED 만 조회하므로 판정이 끝나 있다 — result 가 null 이면 데이터가 깨진 것이다.
-            val result = c.result ?: error("COMPLETED 인 challenge 의 result 는 null 일 수 없습니다: id=$challengeId")
-
+            val me = c.participantOf(userId) ?: error("조회된 challenge 의 참가자가 아니다 (challengeId=$challengeId)")
             ChallengeHistoryView(
                 challengeId = challengeId,
                 challengeDate = c.challengeDate,
-                opponentNickname = opponentNickname,
-                myMission = if (isChallenger) c.challengerMission else acceptedOpponentMission,
-                opponentMission = if (isChallenger) acceptedOpponentMission else c.challengerMission,
+                // 미션은 서명과 함께 채워진다. 수동 시드 등으로 비어 있어도 응답이 깨지지 않도록 빈 문자열로 둔다
+                // (`ActiveChallengeService` 와 같은 방어).
+                myMission = me.mission.orEmpty(),
+                // 🔴 탈퇴한 사용자는 row 가 남고 nickname 이 "탈퇴한 사용자" 로 익명화돼 있다
+                //    (mypage T-B2). 여기 fallback 이 걸리는 것은 **row 자체가 없는 데이터 이상**뿐이다.
+                others = c.orderedFor(userId).drop(1).filter { it.response == ParticipantResponse.SIGNED }.map {
+                    HistoryOtherView(
+                        nickname = usersById[it.userId]?.nickname ?: UNKNOWN_OPPONENT,
+                        mission = it.mission.orEmpty(),
+                    )
+                },
                 bet = c.betContent,
-                // 🔴 뒤집기 규칙을 여기서 새로 쓰지 않는다. `ChallengeVerdict.outcomeFor` 호출이
-                //    전부다 — 판정·환산 규칙은 그 object 한 곳에만 산다 (ChallengeVerdict KDoc).
-                //    특히 BOTH_LOSE 는 뒤집지 않고 Outcome.BOTH_LOSE 로 그대로 나가는데,
-                //    직접 쓰면 LOSE 로 접어 버리기 쉬운 값이다 (Outcome KDoc).
-                myResult = ChallengeVerdict.outcomeFor(result, isChallenger),
+                // COMPLETED 만 조회하므로 판정이 끝나 있다 — null 이면 데이터가 깨진 것이다.
+                // 🔴 판정 배치가 저장한 내 outcome 을 그대로 낸다 — 규칙을 여기서 다시 쓰지 않는다.
+                myResult = me.outcome
+                    ?: error("COMPLETED 인 challenge 의 참가자 outcome 은 null 일 수 없습니다: id=$challengeId"),
             )
         }
     }
@@ -251,9 +242,11 @@ data class ChallengeHistoryPage(
 /**
  * 보관함 카드 한 건 — **판정이 끝난** 챌린지다.
  *
- * `myMission` / `opponentMission` 은 현재 사용자가 challenger 인지 opponent 인지에 따라 자동 분기.
+ * `myMission` 은 내 미션, `others` 는 서명한 나머지 당사자(신청자 → 초대 순)다.
  *
- * ## 🔴 필드가 7개인 것이 확정이다 (design §7-④) — 아래 둘을 여기에 더하지 마라
+ * ## 🔴 필드 구성이 확정이다 (design §7-④) — 아래 둘을 여기에 더하지 마라
+ *
+ * (group-challenge: `opponentNickname`·`opponentMission` 두 칸이 `others[]` 하나로 바뀌어 7 → 6필드.)
  *
  * - **역할 기준 `result` 원본을 담지 않는다.** `/challenges/active` 는 `result` 와 `myResult` 를
  *   둘 다 주지만 여기는 [myResult] 뿐이다. 보관함 카드가 그리는 것은 *"내가 이겼나"* 하나이고,
@@ -281,10 +274,9 @@ data class ChallengeHistoryView(
      * 그 용도는 사라졌다 — 응답 하나가 이미 한 달치다.
      */
     val challengeDate: LocalDate,
-    /** 탈퇴자는 `"탈퇴한 사용자"`(익명화된 값 그대로), row 자체가 없으면 `"(알 수 없음)"`. */
-    val opponentNickname: String,
     val myMission: String,
-    val opponentMission: String,
+    /** 서명한 나머지 전원, 신청자 → 초대 순. 1:1 = 1개 (group-challenge 계약 §11). */
+    val others: List<HistoryOtherView>,
     val bet: String,
     /**
      * 내 시점 결과 — `WIN` / `LOSE` / `DRAW` / `BOTH_LOSE`.
@@ -293,8 +285,13 @@ data class ChallengeHistoryView(
      * `ActiveChallengeView.myResult` 가 nullable 인 것과 대비되는 지점인데, 그쪽은 진행 중
      * 카드를 **같은 목록에 섞기 때문**이고 여기는 섞을 것이 없다.
      *
-     * 값은 [ChallengeVerdict.outcomeFor] 로 환산한 것이다 — 이 카드의 나머지 필드
-     * ([myMission] 등)와 "내 시점" 축을 맞춘다.
+     * 값은 판정 배치가 저장한 내 참가자 `outcome` 이다 — 이 카드의 나머지 필드([myMission] 등)와 "내 시점" 축을 맞춘다.
      */
     val myResult: Outcome,
+)
+
+/** 보관함 카드의 다른 당사자 한 명. 탈퇴자는 `"탈퇴한 사용자"`(익명화된 값 그대로), row 자체가 없으면 `"(알 수 없음)"`. */
+data class HistoryOtherView(
+    val nickname: String,
+    val mission: String,
 )

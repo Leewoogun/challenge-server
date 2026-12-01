@@ -2,36 +2,45 @@ package com.lwg.challenge.service.challenge
 
 import com.lwg.challenge.domain.challenge.Challenge
 import com.lwg.challenge.domain.challenge.ChallengeRepository
-import com.lwg.challenge.domain.challenge.ChallengeResult
-import com.lwg.challenge.domain.challenge.ChallengeVerdict
+import com.lwg.challenge.domain.challenge.ChallengeResponses
+import com.lwg.challenge.domain.challenge.ChallengeStatus
 import com.lwg.challenge.domain.challenge.Outcome
-import com.lwg.challenge.domain.challenge.RelativeParty
+import com.lwg.challenge.domain.challenge.ParticipantResponse
+import com.lwg.challenge.domain.challenge.ParticipantRole
+import com.lwg.challenge.domain.challenge.RejectRule
 import com.lwg.challenge.domain.common.exception.OneButtonDialogException
 import com.lwg.challenge.domain.common.exception.SnackbarException
-import com.lwg.challenge.domain.contract.Contract
 import com.lwg.challenge.domain.contract.ContractRepository
 import com.lwg.challenge.domain.user.UserRepository
+import com.lwg.challenge.service.verification.PartyVerificationView
+import com.lwg.challenge.service.verification.VerificationService
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
+import java.time.Clock
 import java.time.LocalDateTime
 
 /**
- * 챌린지 상세 조회 (soul-oath T-B3). `GET /api/v1/challenges/{id}`.
+ * 챌린지 상세 조회 (soul-oath T-B3 → group-challenge 계약 §2). `GET /api/v1/challenges/{id}`.
  *
- * ## 요청자 기준("나/상대")으로 뒤집어 준다
+ * ## 참가자 목록을 **화면 순서로** 준다
  *
- * 화면 문구가 전부 "나의 미션", "상대 서명" 식이라, 역할 기준으로 주면 앱이 `/users/me` 를
- * 한 번 더 불러 자기가 challenger 인지 비교하고 미션·서명·결과·기권을 전부 뒤집어야 했다.
- * 서버는 JWT 로 요청자를 이미 알므로 여기서 뒤집는다 — 홈 카드(`/challenges/active`)·
- * 받은 도전장과 같은 방향이다.
+ * 나 → 신청자 → 초대 순([Challenge.orderedFor]). ①까지는 `me`/`opponent` 두 칸으로 뒤집어 줬는데, N명에서는
+ * 칸 대신 순서가 그 역할을 한다 — 앱은 `/users/me` 를 부르거나 정렬하지 않는다.
  *
- * 계약서가 아직 없거나 미서명이면 해당 필드는 null 이다.
+ * ## 🔴 판정값은 서버가 확정한 것만 나간다
+ *
+ * 참가자 `outcome` 은 판정 배치·기권이 저장한 값, `canStartNow` 는 [ChallengeResponses.canStartNow] —
+ * 앱이 인증 상태로 승패를, 서명 수로 "지금 시작" 을 다시 세우지 않게 한다(계약 §0.4).
+ *
+ * 인증 정보도 여기 실린다 — 인증 현황 API 를 상세에 합쳤다(계약 §6).
  */
 @Service
 class ChallengeDetailService(
     private val challengeRepository: ChallengeRepository,
     private val contractRepository: ContractRepository,
     private val userRepository: UserRepository,
+    private val verificationService: VerificationService,
+    private val clock: Clock,
 ) {
 
     @Transactional(readOnly = true)
@@ -39,53 +48,43 @@ class ChallengeDetailService(
         val challenge: Challenge = challengeRepository.findById(challengeId)
             ?: throw OneButtonDialogException(MSG_NOT_FOUND)
 
-        // 당사자만 볼 수 있다 — 계약서에는 양측의 미션·서명이 들어 있다.
-        if (me != challenge.challengerId && me != challenge.opponentId) {
+        // 참가자만 볼 수 있다 — 계약서에는 미션·서명이 들어 있다. 거절한 사람도 참가자 행이 있어 볼 수 있다
+        // (1:1 에서 거절한 상대가 상세를 열 수 있던 것과 같다).
+        if (challenge.participantOf(me) == null) {
             throw SnackbarException(MSG_NOT_MINE)
         }
 
-        val users = userRepository.findAllByIds(setOf(challenge.challengerId, challenge.opponentId))
-        val contract: Contract? = contractRepository.findByChallengeId(challengeId)
-
-        val isChallenger = me == challenge.challengerId
-        val challengerParty = PartyView(
-            userId = challenge.challengerId,
-            nickname = users[challenge.challengerId]?.nickname ?: UNKNOWN,
-            profileImageUrl = users[challenge.challengerId]?.profileImageUrl,
-            mission = challenge.challengerMission,
-        )
-        val opponentParty = PartyView(
-            userId = challenge.opponentId,
-            nickname = users[challenge.opponentId]?.nickname ?: UNKNOWN,
-            profileImageUrl = users[challenge.opponentId]?.profileImageUrl,
-            // 상대가 아직 수락 전이면 미션이 없다 (V5 이후 nullable).
-            mission = challenge.opponentMission,
-        )
+        val users = userRepository.findAllByIds(challenge.participants.map { it.userId })
+        val verifications: Map<Long, PartyVerificationView> = verificationService.viewsOf(challengeId, users)
+        val contract = contractRepository.findByChallengeId(challengeId)
 
         return ChallengeDetailView(
             challengeId = challengeId,
-            status = challenge.status.name,
-            // 🔴 뒤집기 규칙을 여기서 새로 쓰지 않는다 — `ChallengeVerdict.outcomeFor` 만 부른다.
-            //    COMPLETED 가 아니면 result 가 null 이라는 불변식은 판정 배치가 세운다(Challenge KDoc).
-            myResult = challenge.result?.let { ChallengeVerdict.outcomeFor(it, isChallenger) },
-            forfeitedBy = challenge.forfeitedBy?.let {
-                if (it == me) RelativeParty.ME else RelativeParty.OPPONENT
-            },
+            status = challenge.status,
             challengeDate = challenge.challengeDate.toString(),
             deadline = challenge.deadline,
             betContent = challenge.betContent,
-            me = if (isChallenger) challengerParty else opponentParty,
-            opponent = if (isChallenger) opponentParty else challengerParty,
-            contract = contract?.let {
-                ContractView(
-                    content = it.content,
-                    isFinalized = it.isFinalized,
-                    mySignature = if (isChallenger) it.challengerSignatureData else it.opponentSignatureData,
-                    mySignedAt = if (isChallenger) it.challengerSignedAt else it.opponentSignedAt,
-                    opponentSignature = if (isChallenger) it.opponentSignatureData else it.challengerSignatureData,
-                    opponentSignedAt = if (isChallenger) it.opponentSignedAt else it.challengerSignedAt,
+            rejectRule = challenge.rejectRule,
+            // 🔴 계약서 본문과 같은 함수에서 만든 같은 문자열(G24). 계약서가 없는 옛 행이면 본문에도 문장이 없다.
+            ruleSentence = contract?.let { ContractContent.ruleSentenceOf(challenge) },
+            canStartNow = ChallengeResponses.canStartNow(challenge, me, LocalDateTime.now(clock)),
+            participants = challenge.orderedFor(me).map { p ->
+                ParticipantView(
+                    userId = p.userId,
+                    nickname = users[p.userId]?.nickname ?: UNKNOWN,
+                    profileImageUrl = users[p.userId]?.profileImageUrl,
+                    isMe = p.userId == me,
+                    isChallenger = p.role == ParticipantRole.CHALLENGER,
+                    response = p.response,
+                    mission = p.mission,
+                    signature = p.signatureData,
+                    signedAt = p.signedAt,
+                    forfeited = p.forfeited,
+                    outcome = p.outcome,
+                    verification = verifications[p.userId],
                 )
             },
+            contract = contract?.let { ContractView(content = it.content, isFinalized = it.isFinalized) },
         )
     }
 
@@ -96,38 +95,41 @@ class ChallengeDetailService(
     }
 }
 
-/** 요청자 기준 챌린지 상세. [me] 는 요청자, [opponent] 는 상대다 (역할과 무관). */
+/** 요청자 기준 챌린지 상세 (계약 §2). */
 data class ChallengeDetailView(
     val challengeId: Long,
-    val status: String,
-    /**
-     * 내 시점 결과. `status == COMPLETED` 가 아니면 항상 null (challenge-result 계약 §1).
-     * 역할 기준 [ChallengeResult] 를 [ChallengeVerdict.outcomeFor] 로 환산한 값이다.
-     */
-    val myResult: Outcome?,
-    /** 기권한 쪽. **null = 기권 없이 끝났거나 아직 안 끝났다** (challenge-forfeit). */
-    val forfeitedBy: RelativeParty?,
+    val status: ChallengeStatus,
     val challengeDate: String,
     val deadline: LocalDateTime,
     val betContent: String,
-    val me: PartyView,
-    val opponent: PartyView,
+    val rejectRule: RejectRule,
+    /** 계약서 본문에 실린 G3 규칙 문장. 본문에 없으면(2명 · 계약서 없는 옛 행) null. */
+    val ruleSentence: String?,
+    val canStartNow: Boolean,
+    /** 나 → 신청자 → 초대 순. 거절자 포함 전원. */
+    val participants: List<ParticipantView>,
     val contract: ContractView?,
 )
 
-data class PartyView(
+data class ParticipantView(
     val userId: Long,
     val nickname: String,
     val profileImageUrl: String?,
+    val isMe: Boolean,
+    val isChallenger: Boolean,
+    val response: ParticipantResponse,
     val mission: String?,
+    /** 벡터 스트로크 JSON 문자열. null = 미서명. */
+    val signature: String?,
+    val signedAt: LocalDateTime?,
+    val forfeited: Boolean,
+    /** 서버 판정값. 판정 전 null — 진행 중 그룹의 기권자만 예외로 즉시 LOSE (G4). */
+    val outcome: Outcome?,
+    /** 인증 행이 있는 참가자(시작된 챌린지의 서명자)만. */
+    val verification: PartyVerificationView?,
 )
 
 data class ContractView(
     val content: String,
     val isFinalized: Boolean,
-    /** 벡터 스트로크 JSON 문자열. null = 미서명. */
-    val mySignature: String?,
-    val mySignedAt: LocalDateTime?,
-    val opponentSignature: String?,
-    val opponentSignedAt: LocalDateTime?,
 )

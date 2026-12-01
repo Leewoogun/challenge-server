@@ -146,6 +146,48 @@ class ChallengeParticipantsMigrationTest {
         }
     }
 
+    /**
+     * V16 (group-challenge) — 거절 표지 백필 + 거절 시 규칙 기본값. V15 를 거친 실데이터 모양 위에서 돈다.
+     *
+     * 🔴 백필이 없으면 기존 1:1 거절 건의 상대가 *"응답 대기"* 로 읽힌다(서명도 거절도 아님). 거절한 사람 =
+     * `REJECTED` 챌린지의 서명 없는 OPPONENT — 9번 한 건이다. 만료(8번)의 상대는 응답하지 않았으므로 대기 그대로다.
+     */
+    @Test
+    fun `V16 은 기존 REJECTED 1대1 의 상대만 거절로 백필하고 규칙은 전부 CANCEL_ALL 이다`() {
+        val url = freshDatabase("mig_v16")
+        flyway(url, target = "14").migrate()
+        connect(url).use { seedLegacy(it) }
+        flyway(url, target = "15").migrate()
+        connect(url).use { c -> assertFalse(columnExists(c, "challenge_participants", "rejected")) }
+
+        flyway(url, target = null).migrate()
+
+        connect(url).use { c ->
+            assertEquals(1, count(c, "SELECT COUNT(*) FROM challenge_participants WHERE rejected"))
+            assertEquals(
+                1,
+                count(c, "SELECT COUNT(*) FROM challenge_participants WHERE rejected AND challenge_id = 9 AND user_id = 1 AND role = 'OPPONENT'"),
+            )
+            assertEquals(0, count(c, "SELECT COUNT(*) FROM challenge_participants WHERE rejected AND signed_at IS NOT NULL"))
+            assertEquals(10, count(c, "SELECT COUNT(*) FROM challenges WHERE reject_rule = 'CANCEL_ALL'"))
+        }
+    }
+
+    /** 서명한 사람은 거절할 수 없다 — DB 가 마지막 방어선이다(서명한 맹세는 무를 수 없다). */
+    @Test
+    fun `V16 CHECK 는 서명과 거절이 함께 참인 행을 막는다`() {
+        val url = freshDatabase("mig_v16_check")
+        flyway(url, target = "14").migrate()
+        connect(url).use { seedLegacy(it) }
+        flyway(url, target = null).migrate()
+
+        connect(url).use { c ->
+            assertThrows<Exception> {
+                c.createStatement().execute("UPDATE challenge_participants SET rejected = TRUE WHERE challenge_id = 2 AND role = 'OPPONENT'")
+            }
+        }
+    }
+
     // ─── helpers ─────────────────────────────────────────────────
 
     private fun seedUsers(c: Connection) {

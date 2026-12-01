@@ -1,10 +1,8 @@
 package com.lwg.challenge.service.challenge
 
-import com.lwg.challenge.domain.challenge.Challenge
 import com.lwg.challenge.domain.challenge.ChallengeRepository
 import com.lwg.challenge.domain.challenge.ChallengeStatus
 import com.lwg.challenge.domain.challenge.ChallengeVerdict
-import com.lwg.challenge.domain.challenge.Forfeit
 import com.lwg.challenge.domain.userrecord.UserRecord
 import com.lwg.challenge.domain.userrecord.UserRecordRepository
 import com.lwg.challenge.domain.userrecord.applying
@@ -49,7 +47,8 @@ import java.time.LocalDateTime
  * ## 🔴 기권도 **이 함수를 탄다** (challenge-forfeit T-B3)
  *
  * 기권은 즉시 확정이지만 판정·`COMPLETED` 전이·전적 집계를 **새로 쓰지 않는다.**
- * [ChallengeForfeitService] 가 기권자(참가자 행의 `forfeited`, V15)만 기록하고 이 메서드를 그대로 부른다.
+ * [ChallengeForfeitService] 가 기권자(참가자 행의 `forfeited`, V15)만 기록하고, 남은 사람이 1명이면(G4) 이 메서드를
+ * 그대로 부른다. 남은 사람이 2명 이상이면 챌린지가 계속되고, 마감에 자정 배치가 이 메서드로 판정한다(G16).
  * 그래서 기권 경로와 자정 배치 경로가 **같은 코드**이며, 갈릴 수가 없다.
  *
  * 🔴 **기권 전용 집계 함수를 만들지 마라.** 만드는 순간 `ChallengeVerdict` KDoc 이 경계하는
@@ -83,21 +82,27 @@ class ChallengeJudgementService(
         val verifications = verificationRepository.findAllByChallengeIds(listOf(challengeId))
             .associateBy { it.userId }
 
+        // 🔴 판정 대상은 **서명한 당사자**다 — 거절·제외된 사람은 계약 당사자가 아니고 인증 행도 없다.
+        val contestants = challenge.signed
         // 🔴 row 부재 = 미인증. PENDING / FAILED 도 전부 미인증이다 (ChallengeVerdict KDoc).
-        val challengerVerified = verifications[challenge.challengerId]?.status == VerificationStatus.VERIFIED
-        val opponentVerified = verifications[challenge.opponentId]?.status == VerificationStatus.VERIFIED
-
-        // 🔴 userId → 역할 환산은 **호출부 책임**이다 (ChallengeVerdict KDoc: "환산 책임을
-        //    호출부에 두고 이 함수는 이미 환산된 값만 본다"). 기권 여부를 판정에 반영하는 곳도
-        //    여기 한 곳뿐이라, 기권 경로와 배치 경로가 같은 줄을 탄다.
-        val result = ChallengeVerdict.decide(challengerVerified, opponentVerified, challenge.forfeitOf())
+        //    userId → 판정 입력 환산은 **호출부 책임**이다. 기권 여부를 판정에 넣는 곳도 여기 한 곳뿐이라
+        //    기권 경로와 배치 경로가 같은 줄을 탄다.
+        val outcomes = ChallengeVerdict.decideAll(
+            contestants.map { p ->
+                ChallengeVerdict.Standing(
+                    verified = verifications[p.userId]?.status == VerificationStatus.VERIFIED,
+                    forfeited = p.forfeited,
+                )
+            },
+        )
+        val outcomeByUser = contestants.map { it.userId }.zip(outcomes).toMap()
 
         // 계약 §3.1 "미인증 시 자동 패배" 이행. 🔴 row 가 없으면 **만들지 않는다** —
         // VerificationService 가 "수락 없이 인증된 챌린지를 만들지 않는다" 며 거부하는 것과 같은 이유로,
         // 배치가 없던 인증 row 를 창조하면 데이터가 깨진 사실이 감춰진다.
         // VERIFIED 인 쪽은 건드리지 않는다.
-        listOf(challenge.challengerId, challenge.opponentId).forEach { userId ->
-            val verification = verifications[userId] ?: return@forEach
+        contestants.forEach { p ->
+            val verification = verifications[p.userId] ?: return@forEach
             if (verification.status == VerificationStatus.PENDING) {
                 verificationRepository.save(verification.copy(status = VerificationStatus.FAILED))
             }
@@ -106,17 +111,18 @@ class ChallengeJudgementService(
         challengeRepository.save(
             challenge.copy(
                 status = ChallengeStatus.COMPLETED,
-                result = result,
                 completedAt = now,
+                participants = challenge.participants.map { p -> outcomeByUser[p.userId]?.let { p.copy(outcome = it) } ?: p },
             ),
         )
 
-        val challengerOutcome = ChallengeVerdict.outcomeFor(result, isChallenger = true)
-        val opponentOutcome = ChallengeVerdict.outcomeFor(result, isChallenger = false)
-
         // user_stats — 신규 사용자는 row 가 없을 수 있어 0 채움에서 시작한다 (계약 §3.3 "row 부재").
-        userRecordRepository.save(recordOf(challenge.challengerId).applying(challengerOutcome, now))
-        userRecordRepository.save(recordOf(challenge.opponentId).applying(opponentOutcome, now))
+        // 🔴 참가자별 정확히 1건(G5). 진행 중 그룹에서 먼저 기권한 사람도 **여기서** 반영된다 — 기권 시점에는
+        //    결과(LOSE)만 기록하고 전적은 챌린지가 끝날 때 한 번에 쓴다(group-challenge 계약 §7, pm 확인 Q4).
+        //    그래서 전적을 쓰는 경로는 이 함수 하나이고, 이중 집계의 자리가 없다.
+        outcomeByUser.forEach { (userId, outcome) ->
+            userRecordRepository.save(recordOf(userId).applying(outcome, now))
+        }
 
         // 🔴 friend_records 는 더 적재하지 않는다 — 테이블째 사라졌다(V15, 결정 G14). 읽는 곳이 0 이었고,
         //    친구 전적은 원천(참가자 행)에서 집계한다(FriendChallengeRepository).
@@ -129,12 +135,12 @@ class ChallengeJudgementService(
      *
      * ## 🔴 이건 판정이 **아니다**
      *
-     * `result` 는 null 로 남고 `completedAt` 도 건드리지 않으며, **전적을
+     * 참가자 `outcome` 은 null 로 남고 `completedAt` 도 건드리지 않으며, **전적을
      * 갱신하지 않는다.** 상대가 수락한 적이 없어 계약서가 체결되지 않았고, 승부가 성립한 적이
      * 없기 때문이다. 여기서 `BOTH_LOSE` 로 집계해 버리면 *"도전장을 받고 무시당한 사람"* 의
      * 패배 수가 올라간다 — 본인은 아무것도 하지 않았는데.
      *
-     * `status == COMPLETED ⟺ result != null` 이라는 계약 §1 의 불변식도 이 선택이 지킨다.
+     * `status == COMPLETED ⟺ 서명자 outcome != null` 이라는 계약 §1 의 불변식(그룹 기권자만 예외로 먼저 채워진다)도 이 선택이 지킨다.
      *
      * 이 전이가 하는 일은 응답에서만 걸러지던 lazy expiry 를 **DB 상태까지 정리**하는 것뿐이다
      * (`findReceivedPending` 의 `deadline > :now` 필터가 이미 목록에서는 빼고 있었다).
@@ -148,22 +154,6 @@ class ChallengeJudgementService(
 
         challengeRepository.save(challenge.copy(status = ChallengeStatus.EXPIRED))
         return true
-    }
-
-    /**
-     * `forfeitedBy`(userId) 를 [Forfeit] 역할로 환산한다. 기권이 없으면 null.
-     *
-     * 🔴 **당사자가 아닌 id 가 들어 있으면 터뜨린다.** [ChallengeForfeitService] 가 당사자
-     * 검증을 통과한 요청자만 이 컬럼에 쓰므로 정상 경로에서는 도달하지 않는다. 그런 row 가
-     * 실제로 나타났다면 데이터가 깨진 것이고, 그때 **조용히 `null` 로 떨어뜨리면 기권이 없던
-     * 것처럼 판정된다** — 즉 깨진 사실이 잘못된 승패로 덮인다. 배치는 이 예외를 건별로 세고
-     * 넘어가므로(`ChallengeJudgementRunner`) 한 건이 나머지를 막지도 않는다.
-     */
-    private fun Challenge.forfeitOf(): Forfeit? = when (forfeitedBy) {
-        null -> null
-        challengerId -> Forfeit.CHALLENGER
-        opponentId -> Forfeit.OPPONENT
-        else -> error("당사자가 아닌 사람이 기권자로 기록돼 있다 (challengeId=$id, forfeitedBy=$forfeitedBy)")
     }
 
     private fun recordOf(userId: Long): UserRecord =

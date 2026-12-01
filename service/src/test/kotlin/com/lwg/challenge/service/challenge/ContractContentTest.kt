@@ -24,13 +24,15 @@ class ContractContentTest {
         challengeDate: LocalDate = date,
         oathDate: LocalDate = date,
     ) = ContractContent.render(
-        challengerNickname = challenger,
-        challengerMission = "운동 1시간",
-        opponentNickname = opponent,
-        opponentMission = opponentMission,
+        parties = listOf(
+            ContractContent.Party(nickname = challenger, mission = "운동 1시간"),
+            ContractContent.Party(nickname = opponent, mission = opponentMission),
+        ),
         betContent = "커피 사기",
         challengeDate = challengeDate,
         oathDate = oathDate,
+        // 2명 — 규칙 문장 없음. 이 파일의 기존 단언이 전부 2명 본문의 바이트 동일을 고정한다(group-challenge).
+        rule = null,
     )
 
     // ─── 1. 조사 ─────────────────────────────────────────────────
@@ -165,13 +167,14 @@ class ContractContentTest {
     @Test
     fun `3개월 뒤 날짜도 그 날짜의 24시로 적는다 (challenge-deadline-date)`() {
         val content = ContractContent.render(
-            challengerNickname = "도윤",
-            challengerMission = "책 한 권 읽기",
-            opponentNickname = "수아",
-            opponentMission = null,
+            parties = listOf(
+                ContractContent.Party(nickname = "도윤", mission = "책 한 권 읽기"),
+                ContractContent.Party(nickname = "수아", mission = null),
+            ),
             betContent = "커피 사기",
             challengeDate = LocalDate.of(2027, 2, 28),
             oathDate = LocalDate.of(2026, 11, 30),
+            rule = null,
         )
         assertTrue(content.contains("· 마감: 2027년 2월 28일 24:00"), content)
         assertFalse(content.contains("3월 1일"), "마감이 다음 날짜로 적혔다:\n$content")

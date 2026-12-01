@@ -5,7 +5,11 @@ import com.lwg.challenge.core.challenge.KstDeadlineCalculator
 import com.lwg.challenge.domain.challenge.Challenge
 import com.lwg.challenge.domain.challenge.ChallengeRepository
 import com.lwg.challenge.domain.challenge.ChallengeStatus
-import com.lwg.challenge.domain.challenge.ReceivedChallenge
+import com.lwg.challenge.domain.challenge.ChallengeResponses
+import com.lwg.challenge.domain.challenge.Participant
+import com.lwg.challenge.domain.challenge.ParticipantResponse
+import com.lwg.challenge.domain.challenge.ParticipantRole
+import com.lwg.challenge.domain.challenge.RejectRule
 import com.lwg.challenge.domain.common.exception.OneButtonDialogException
 import com.lwg.challenge.domain.contract.Contract
 import com.lwg.challenge.domain.contract.ContractRepository
@@ -13,7 +17,9 @@ import com.lwg.challenge.domain.contract.SignatureValidator
 import com.lwg.challenge.domain.common.exception.SnackbarException
 import com.lwg.challenge.domain.friend.FriendshipRepository
 import com.lwg.challenge.domain.friend.FriendshipStatus
+import com.lwg.challenge.domain.notification.NotificationMessages.GroupNotice
 import com.lwg.challenge.domain.notification.NotificationType
+import com.lwg.challenge.domain.user.User
 import com.lwg.challenge.domain.user.UserRepository
 import com.lwg.challenge.domain.user.UserStatus
 import com.lwg.challenge.domain.verification.Verification
@@ -30,7 +36,10 @@ import java.time.LocalDateTime
 import java.time.format.DateTimeParseException
 
 /**
- * 챌린지 신청 / 수락 / 거절 / 취소 비즈니스 로직 (challenge-create T-B3).
+ * 챌린지 신청 / 수락 / 거절 / 지금 시작 / 취소 비즈니스 로직 (challenge-create T-B3, group-challenge T-B2).
+ *
+ * 그룹(N명)부터 수락·거절은 *"응답 하나"* 이고, 응답 뒤 상태는 [ChallengeResponses.settle] 한 곳이 정한다
+ * (계약 §0.5) — 1:1 의 "수락 = 시작, 거절 = 파기" 는 그 함수의 N=2 다.
  *
  * 읽기 전용 조회는 [ActiveChallengeService] (home-feed) 가 담당하고, 이 서비스는 **쓰기 + 받은 도전장 목록**만 다룬다.
  *
@@ -68,31 +77,33 @@ class ChallengeCommandService(
     // ─── 1. 신청 ─────────────────────────────────────────────────
 
     /**
-     * 친구에게 챌린지를 신청한다. `PENDING` row 1건을 만든다.
+     * 친구 1~4명에게 챌린지를 신청한다(G7). `PENDING` row 1건 + 참가자 행(신청자 → 초대 순) + 계약서.
      *
-     * 검증 순서는 **싼 것 → 비싼 것**: 본인 여부(무비용) → 길이(무비용) → 서명·마감 날짜(무비용) →
-     * 상대 존재(1 쿼리) → 친구 여부(1 쿼리). 앞에서 걸리면 뒤 쿼리를 아예 안 친다.
+     * 검증 순서는 **싼 것 → 비싼 것**: 초대 목록 모양(무비용) → 규칙·길이·서명·마감 날짜(무비용) →
+     * 상대 존재(1 쿼리) → 친구 여부(사람당 1 쿼리). 앞에서 걸리면 뒤 쿼리를 아예 안 친다.
      *
-     * 🔴 **중복 검사가 없다** — 같은 친구·같은 마감일로 여러 판을 걸 수 있다(결정 G12, 2026-11-17 사용자:
-     * *"친구랑 챌린지 여러 개 할 수도 있잖아. 마감일은 같고"*). 상대가 나에게 건 PENDING 이 있어도 막지
-     * 않는다. DB 쪽 방어선(`uq_challenges_active_pair_date`)도 V15 에서 함께 지웠다 (group-challenge-schema).
+     * 🔴 **중복 검사가 없다** — 같은 친구(들)·같은 마감일로 여러 판을 걸 수 있다(결정 G12).
      *
+     * @param opponentIds 초대 순서 그대로 참가자 순서가 된다(계약 §0.4).
+     * @param rejectRule 원문(`CANCEL_ALL`/`CONTINUE`). null = 기본(`CANCEL_ALL`). **초대 1명이면 무엇이 와도
+     *   `CANCEL_ALL` 로 저장한다** — 두 규칙의 결과가 같고(`ChallengeResponses.settle`) 계약서에 문장도 없다.
      * @param challengeDate 마감 날짜 원문(`yyyy-MM-dd`). 파싱도 여기서 한다 — [parseSelectableDate].
-     *
-     * 상대의 미션(OPPONENT 참가자 행 `mission`)은 null 로 INSERT 된다 — 상대가 수락하며 채운다 (V5 의미, V15 자리).
      */
     @Transactional
     fun create(
         me: Long,
-        opponentId: Long,
+        opponentIds: List<Long>,
         myMission: String,
         betContent: String,
         challengeDate: String,
         signature: String,
+        rejectRule: String?,
     ): Challenge {
-        if (me == opponentId) {
-            throw SnackbarException(MSG_SELF_CHALLENGE)
-        }
+        if (opponentIds.isEmpty()) throw SnackbarException(MSG_OPPONENTS_EMPTY)
+        if (opponentIds.size > MAX_INVITEES) throw SnackbarException(MSG_TOO_MANY_OPPONENTS)
+        if (opponentIds.toSet().size != opponentIds.size) throw SnackbarException(MSG_DUPLICATE_OPPONENT)
+        if (me in opponentIds) throw SnackbarException(MSG_SELF_CHALLENGE)
+        val rule = parseRejectRule(rejectRule)
 
         val mission = requireLength(myMission, MSG_MISSION_LENGTH)
         val bet = requireLength(betContent, MSG_BET_LENGTH)
@@ -103,194 +114,213 @@ class ChallengeCommandService(
         val now: LocalDateTime = nowKst()
         val schedule: ChallengeSchedule = KstDeadlineCalculator.scheduleFor(parseSelectableDate(challengeDate, now))
 
-        val opponent = userRepository.findById(opponentId)
-            ?: throw SnackbarException(MSG_OPPONENT_NOT_FOUND)
-        if (opponent.status != UserStatus.ACTIVE) {
-            // SUSPENDED / DELETED 사용자의 존재 자체를 알려주지 않는다 (friends 검색과 동일 방침).
+        val users = userRepository.findAllByIds(opponentIds + me)
+        // SUSPENDED / DELETED 사용자의 존재 자체를 알려주지 않는다 (friends 검색과 동일 방침).
+        if (opponentIds.any { users[it]?.status != UserStatus.ACTIVE }) {
             throw SnackbarException(MSG_OPPONENT_NOT_FOUND)
         }
-
-        if (!isFriend(me, opponentId)) {
+        // G8 — 전원이 **신청자와** 친구. 참가자끼리는 아니어도 된다.
+        if (opponentIds.any { !isFriend(me, it) }) {
             throw SnackbarException(MSG_NOT_FRIEND)
         }
 
         val toInsert = Challenge(
             id = null,
-            challengerId = me,
-            opponentId = opponentId,
-            challengerMission = mission,
-            opponentMission = null,
+            participants = listOf(
+                Participant(
+                    userId = me,
+                    role = ParticipantRole.CHALLENGER,
+                    mission = mission,
+                    // 🔴 신청 = 신청자의 서명. 계약서와 같은 트랜잭션이다.
+                    signatureData = signature,
+                    signedAt = now,
+                    rejected = false,
+                    outcome = null,
+                    forfeited = false,
+                ),
+            ) + opponentIds.map { Participant.invited(it) },
             betContent = bet,
             challengeDate = schedule.challengeDate,
             deadline = schedule.deadline,
             status = ChallengeStatus.PENDING,
-            result = null,
+            rejectRule = if (opponentIds.size == 1) RejectRule.CANCEL_ALL else rule,
             createdAt = now,
             completedAt = null,
-            // 신청 시점에는 기권이 있을 수 없다 — 기권은 IN_PROGRESS 에서만 가능하다.
-            forfeitedBy = null,
         )
 
         val created = challengeRepository.saveAndFlush(toInsert)
 
-        // 🔴 계약서를 같은 트랜잭션에서 만든다 — 챌린저 서명만 채우고 isFinalized=false.
-        // 챌린지는 있는데 계약서가 없는 상태가 생기면 상대가 맹세 화면에서 볼 게 없다.
-        val challengeId = created.id ?: error("저장된 challenge 의 id 가 null 일 수 없습니다")
+        // 🔴 계약서를 같은 트랜잭션에서 만든다 — isFinalized=false.
+        // 챌린지는 있는데 계약서가 없는 상태가 생기면 초대받은 사람이 맹세 화면에서 볼 게 없다.
+        val challengeId = created.requiredId()
         contractRepository.save(
             Contract(
                 id = null,
                 challengeId = challengeId,
-                content = ContractContent.render(
-                    challengerNickname = userRepository.findById(me)?.nickname ?: UNKNOWN_NICKNAME,
-                    challengerMission = mission,
-                    opponentNickname = opponent.nickname,
-                    // 아직 수락 전이라 상대 미션이 없다 → "(수락 시 기재)".
-                    // 수락+서명 시점에 실제 미션으로 **재렌더**한다 (ContractContent KDoc).
-                    opponentMission = null,
-                    betContent = bet,
-                    challengeDate = schedule.challengeDate,
-                    // 머리말 = 서명한 날. 이 행의 createdAt 과 같은 now 다.
-                    oathDate = now.toLocalDate(),
-                ),
-                challengerSignatureData = signature,
-                challengerSignedAt = now,
-                opponentSignatureData = null,
-                opponentSignedAt = null,
+                content = renderContract(created, users),
                 isFinalized = false,
                 createdAt = now,
             ),
         )
 
-        publishNotification(
-            recipientId = opponentId,
-            actorId = me,
-            type = NotificationType.CHALLENGE_REQUEST,
-            challengeId = challengeId,
-        )
+        val group = if (created.isGroup()) GroupNotice.Invited(created.participants.size) else null
+        opponentIds.forEach { publishNotification(it, me, NotificationType.CHALLENGE_REQUEST, challengeId, group) }
 
         return created
     }
 
-    // ─── 2. 받은 도전장 목록 ──────────────────────────────────────
+    // ─── 2. 목록 ─────────────────────────────────────────────────
 
     /**
-     * 내가 `opponent` 인 `PENDING` 챌린지 중 마감 미경과분을 `created_at DESC` 로 반환. 없으면 빈 리스트.
+     * 받은 도전장 — 내가 아직 응답하지 않은 초대 + `PENDING` + 마감 미경과, `created_at DESC`. 없으면 빈 리스트.
      *
      * 마감 지난 row 는 DB 에서 `PENDING` 인 채로 남고 응답에서만 빠진다 (lazy expiry).
+     * 사람 정보는 목록 전체를 한 번에 조회한다(챌린지 수와 무관하게 쿼리 1회).
      */
     @Transactional(readOnly = true)
-    fun listReceived(me: Long): List<ReceivedChallenge> =
-        challengeRepository.findReceivedPending(me, nowKst())
+    fun listReceived(me: Long): List<ReceivedChallengeView> {
+        val challenges = challengeRepository.findReceivedPending(me, nowKst())
+        val users = usersOf(challenges)
+        return challenges.map { c ->
+            val challenger = c.challenger
+            ReceivedChallengeView(
+                challengeId = c.requiredId(),
+                challenger = personOf(challenger, users),
+                challengerMission = checkNotNull(challenger.mission) { "신청자 미션은 신청 시점에 채워진다 (challengeId=${c.id})" },
+                betContent = c.betContent,
+                challengeDate = c.challengeDate,
+                deadline = c.deadline,
+                createdAt = c.createdAt,
+                rejectRule = c.rejectRule,
+                participantCount = c.participants.count { !it.rejected },
+                // 신청자·나·거절자를 뺀 다른 초대자 (계약 §9).
+                members = c.participants
+                    .filter { it.role == ParticipantRole.OPPONENT && it.userId != me && !it.rejected }
+                    .map { MemberView(person = personOf(it, users), isChallenger = false, response = it.response) },
+            )
+        }
+    }
+
+    /**
+     * 시작 대기 (G19·G20) — 내가 서명한 `PENDING` + 마감 미경과, `id DESC`. 1:1 보낸 도전장 포함.
+     * `canStartNow` 는 상세와 같은 함수(`ChallengeResponses.canStartNow`)의 값이다.
+     */
+    @Transactional(readOnly = true)
+    fun listWaiting(me: Long): List<WaitingChallengeView> {
+        val now = nowKst()
+        val challenges = challengeRepository.findWaitingByUser(me, now)
+        val users = usersOf(challenges)
+        return challenges.map { c ->
+            WaitingChallengeView(
+                challengeId = c.requiredId(),
+                sentByMe = c.challengerId == me,
+                rejectRule = c.rejectRule,
+                canStartNow = ChallengeResponses.canStartNow(c, me, now),
+                myMission = checkNotNull(c.participantOf(me)?.mission) { "서명한 참가자의 미션은 채워져 있다 (challengeId=${c.id})" },
+                bet = c.betContent,
+                deadline = c.deadline,
+                members = c.orderedFor(me).drop(1).map {
+                    MemberView(person = personOf(it, users), isChallenger = it.role == ParticipantRole.CHALLENGER, response = it.response)
+                },
+            )
+        }
+    }
 
     // ─── 3. 수락 ─────────────────────────────────────────────────
 
     /**
-     * 받은 도전장을 수락하고 본인 미션을 입력한다.
+     * 받은 도전장을 수락(= 서명)하고 본인 미션을 입력한다. **마지막 응답이면 그 자리에서 시작한다**(계약 §0.5).
      *
-     * **단일 트랜잭션**으로 두 가지가 함께 일어난다:
-     * 1. `challenges` UPDATE — `status = IN_PROGRESS` / OPPONENT 참가자 행 `mission = 입력값` (V15)
-     * 2. `verifications` INSERT 2건 — challenger / opponent 각각 `PENDING`
+     * 시작하면 같은 트랜잭션에서 계약서 확정 + `SIGNED` 전원의 인증 행 `PENDING` 생성. 시작하지 않으면 계약서 본문만
+     * 다시 렌더한다(서명한 미션이 채워진다).
      *
-     * `CONTRACT_SIGNING` 을 건너뛰고 바로 `IN_PROGRESS` 로 가는 것은 spec 스코프 결정 5.
-     * 영혼의 맹세 feature 가 나중에 두 상태 사이에 끼어든다.
+     * @return 저장된 챌린지. `status` 가 `PENDING`(대기) 또는 `IN_PROGRESS`(시작)다.
      */
     @Transactional
     fun accept(me: Long, challengeId: Long, myMission: String, signature: String): Challenge {
-        val challenge = loadForResponse(challengeId, me, expectedActor = Actor.OPPONENT)
+        val challenge = loadForResponse(challengeId, me)
         val mission = requireLength(myMission, MSG_MISSION_LENGTH)
         SignatureValidator.validate(signature)
 
-        // 🔴 계약서를 먼저 완결시킨다. `is_finalized = true` 가 된 시점에만 IN_PROGRESS 로 간다
-        // (spec 수용 기준). 원자 요청이라 둘은 항상 함께 일어난다.
-        val contract = contractRepository.findByChallengeId(challengeId)
-            ?: throw OneButtonDialogException(MSG_CONTRACT_MISSING)
-        if (contract.isFinalized) {
-            // "무를 수 없다" — 재서명 거부. 대개는 위 status 가드가 먼저 막지만 2차 방어선이다.
-            throw OneButtonDialogException(MSG_ALREADY_OATHED)
-        }
         val signedAt = nowKst()
-        // 🔴 본문을 **여기서 한 번 더 렌더**한다. 신청 시점 본문은 상대 미션이 "(수락 시 기재)" 인
-        // 미완성 스냅샷이고, 그걸 그대로 두면 완성된 계약서에 한쪽 약속이 영영 비어 있다.
-        // 박제 대상은 완성된 약속이어야 한다 — 그 시점이 is_finalized 다 (ContractContent KDoc).
-        // 이 뒤로는 재렌더가 없다: 재서명이 위에서 막히므로 이 경로는 계약당 한 번만 실행된다.
-        val parties = userRepository.findAllByIds(setOf(challenge.challengerId, challenge.opponentId))
-        contractRepository.save(
-            contract.copy(
-                content = ContractContent.render(
-                    challengerNickname = parties[challenge.challengerId]?.nickname ?: UNKNOWN_NICKNAME,
-                    challengerMission = challenge.challengerMission,
-                    opponentNickname = parties[challenge.opponentId]?.nickname ?: UNKNOWN_NICKNAME,
-                    opponentMission = mission,
-                    betContent = challenge.betContent,
-                    challengeDate = challenge.challengeDate,
-                    // 수락일이 아니라 생성일 — 신청 시 렌더와 머리말이 같아야 한다(ContractContent "머리말 날짜").
-                    oathDate = challenge.createdAt.toLocalDate(),
-                ),
-                opponentSignatureData = signature,
-                opponentSignedAt = signedAt,
-                isFinalized = true,
-            ),
-        )
-
-        val accepted = challengeRepository.save(
-            challenge.copy(
-                status = ChallengeStatus.IN_PROGRESS,
-                opponentMission = mission,
-            ),
-        )
-
-        val createdAt = nowKst()
-        // uq_verifications_challenge_user 가 중복 수락의 안전망. saveAllAndFlush 라 위반이 여기서 잡힌다.
-        try {
-            verificationRepository.saveAllAndFlush(
-                listOf(
-                    pendingVerification(challengeId, challenge.challengerId, createdAt),
-                    pendingVerification(challengeId, challenge.opponentId, createdAt),
-                ),
-            )
-        } catch (e: DataIntegrityViolationException) {
-            // 동시에 두 번 수락이 들어온 경우. 트랜잭션이 롤백되어 status 변경도 함께 되돌아간다.
-            throw OneButtonDialogException(MSG_ALREADY_HANDLED)
+        val signedChallenge = challenge.updateParticipant(me) {
+            it.copy(mission = mission, signatureData = signature, signedAt = signedAt)
         }
+        val settled = settle(signedChallenge, actor = me)
 
-        // 수락을 알리는 대상은 **신청자**다. 수락한 본인(me)이 아니다.
-        publishNotification(
-            recipientId = challenge.challengerId,
-            actorId = me,
-            type = NotificationType.CHALLENGE_ACCEPTED,
-            challengeId = challengeId,
-        )
-
-        return accepted
+        val started = settled.status == ChallengeStatus.IN_PROGRESS
+        val group = when {
+            !settled.isGroup() -> null
+            started -> GroupNotice.ResponseStarted(settled.signed.size)
+            else -> GroupNotice.SignedWaiting
+        }
+        notifyOthers(settled, actor = me, type = NotificationType.CHALLENGE_ACCEPTED, group = group)
+        return settled
     }
 
     // ─── 4. 거절 ─────────────────────────────────────────────────
 
     /**
-     * 받은 도전장을 거절한다. `REJECTED` 로 UPDATE — row 는 보존한다.
-     *
+     * 받은 도전장을 거절한다 — row 는 보존한다. `CANCEL_ALL` 이면 챌린지가 `REJECTED`(파기), `CONTINUE` 면
+     * 나만 빠지고, 내가 마지막 응답이면 남은 서명자로 시작하거나(2명 이상) 파기된다(계약 §0.5).
      */
     @Transactional
     fun reject(me: Long, challengeId: Long): Challenge {
-        val challenge = loadForResponse(challengeId, me, expectedActor = Actor.OPPONENT)
-        val rejected = challengeRepository.save(challenge.copy(status = ChallengeStatus.REJECTED))
+        val challenge = loadForResponse(challengeId, me)
+        val settled = settle(challenge.updateParticipant(me) { it.copy(rejected = true) }, actor = me)
 
-        // 거절도 **신청자**에게 알린다. 기획서에 없던 공백이었다 —
-        // 신청자는 상대가 거절했는지 알 방법이 홈 재방문뿐이었다.
-        publishNotification(
-            recipientId = challenge.challengerId,
-            actorId = me,
-            type = NotificationType.CHALLENGE_REJECTED,
-            challengeId = challengeId,
-        )
-
-        return rejected
+        val group = when {
+            !settled.isGroup() -> null
+            settled.status == ChallengeStatus.IN_PROGRESS -> GroupNotice.ResponseStarted(settled.signed.size)
+            settled.status == ChallengeStatus.REJECTED && settled.rejectRule == RejectRule.CANCEL_ALL -> GroupNotice.RejectedCanceled
+            // CONTINUE 에서 나만 빠졌거나, 마지막 거절로 서명 2명 미만이 되어 파기 — 둘 다 "도망쳤다" 그대로다.
+            else -> null
+        }
+        notifyOthers(settled, actor = me, type = NotificationType.CHALLENGE_REJECTED, group = group)
+        return settled
     }
 
-    // ─── 5. 취소 (챌린저가 보낸 PENDING 회수) ─────────────────────
+    // ─── 5. 지금 시작 (G9) ────────────────────────────────────────
 
     /**
-     * 챌린저가 자신이 보낸 `PENDING` 챌린지를 취소한다. **물리 삭제**.
+     * 신청자가 기다리지 않고 시작한다. 아직 응답하지 않은 사람은 **거절 처리**된다(G9 — 계약서 규칙 문장이
+     * 그것까지 말한다, G23②). 되돌릴 수 없다.
+     *
+     * 🔴 가능 조건을 여기 다시 쓰지 않는다 — 상세의 버튼과 같은 [ChallengeResponses.canStartNow] 를 부른다.
+     * 그 전 검사(권한 → 상태 → 마감)는 *"왜 안 되는가"* 를 사용자에게 말하기 위해서다.
+     */
+    @Transactional
+    fun startNow(me: Long, challengeId: Long): Challenge {
+        // 🔴 트랜잭션의 첫 문장 — 마지막 수락과 지금 시작이 겹쳐도 시작은 한 번이다(`findByIdForUpdate` KDoc).
+        val challenge = challengeRepository.findByIdForUpdate(challengeId)
+            ?: throw OneButtonDialogException(MSG_NOT_FOUND)
+        if (challenge.participantOf(me) == null) throw SnackbarException(MSG_NOT_MINE)
+        if (challenge.challengerId != me) throw SnackbarException(MSG_NOT_CHALLENGER)
+        if (challenge.status != ChallengeStatus.PENDING) throw OneButtonDialogException(MSG_ALREADY_HANDLED)
+        val now = nowKst()
+        if (KstDeadlineCalculator.isExpired(challenge.deadline, now)) throw OneButtonDialogException(MSG_EXPIRED)
+        if (!ChallengeResponses.canStartNow(challenge, me, now)) throw OneButtonDialogException(MSG_CANNOT_START_NOW)
+
+        val excluded = challenge.participants.filter { it.response == ParticipantResponse.WAITING }.map { it.userId }
+        val withExcluded = excluded.fold(challenge) { c, userId -> c.updateParticipant(userId) { it.copy(rejected = true) } }
+        val settled = settle(withExcluded, actor = me)
+        check(settled.status == ChallengeStatus.IN_PROGRESS) {
+            "지금 시작 조건을 통과했는데 시작되지 않았다 (challengeId=$challengeId, status=${settled.status})"
+        }
+
+        settled.signed.filter { it.userId != me }.forEach {
+            publishNotification(it.userId, me, NotificationType.CHALLENGE_STARTED, challengeId, GroupNotice.StartedJoined(settled.signed.size))
+        }
+        excluded.forEach {
+            publishNotification(it, me, NotificationType.CHALLENGE_STARTED, challengeId, GroupNotice.StartedExcluded)
+        }
+        return settled
+    }
+
+    // ─── 6. 취소 (챌린저가 보낸 PENDING 회수) ─────────────────────
+
+    /**
+     * 챌린저가 자신이 보낸 `PENDING` 챌린지를 취소한다. **물리 삭제** — 그룹이면 이미 서명한 사람이 있어도 통째로다.
      *
      * `challenge_states` 에 `CANCELED` 가 없어 새 상태 도입을 피했다 (friends 2차 요청 취소와 동일한 선택).
      * `PENDING` 이라 `verifications` 참조 row 가 아직 없으므로 FK 정리가 필요 없다.
@@ -300,7 +330,8 @@ class ChallengeCommandService(
      */
     @Transactional
     fun cancel(me: Long, challengeId: Long) {
-        val challenge = challengeRepository.findById(challengeId)
+        // 잠근다 — 그룹에서는 신청자의 취소와 누군가의 마지막 수락이 겹칠 수 있다.
+        val challenge = challengeRepository.findByIdForUpdate(challengeId)
             ?: throw OneButtonDialogException(MSG_NOT_FOUND)
         if (challenge.challengerId != me) {
             throw SnackbarException(MSG_NOT_MY_SENT)
@@ -318,32 +349,115 @@ class ChallengeCommandService(
 
     // ─── 내부 helper ─────────────────────────────────────────────
 
-    private enum class Actor { OPPONENT }
-
     /**
-     * 수락/거절 공통 로드 + 검증. 네 가지를 순서대로 본다.
-     *
-     * 순서가 의미를 만든다: **권한을 상태보다 먼저** 본다. 당사자가 아닌 사람에게
+     * 수락/거절 공통 로드 + 검증. 순서가 의미를 만든다: **권한을 상태보다 먼저** 본다. 당사자가 아닌 사람에게
      * "이미 처리된 챌린지예요" 라고 알려주면 남의 챌린지 상태가 새어나간다.
+     *
+     * 🔴 잠금 조회다 — 여러 초대자가 동시에 마지막 응답을 보낼 수 있다(`findByIdForUpdate` KDoc).
      */
-    private fun loadForResponse(challengeId: Long, me: Long, expectedActor: Actor): Challenge {
-        val challenge = challengeRepository.findById(challengeId)
+    private fun loadForResponse(challengeId: Long, me: Long): Challenge {
+        val challenge = challengeRepository.findByIdForUpdate(challengeId)
             ?: throw OneButtonDialogException(MSG_NOT_FOUND)
 
-        val actorId = when (expectedActor) {
-            Actor.OPPONENT -> challenge.opponentId
-        }
-        if (actorId != me) {
+        val mine = challenge.participantOf(me)
+        if (mine == null || mine.role != ParticipantRole.OPPONENT) {
             throw SnackbarException(MSG_NOT_MY_RECEIVED)
         }
         if (challenge.status != ChallengeStatus.PENDING) {
             throw OneButtonDialogException(MSG_ALREADY_HANDLED)
+        }
+        when (mine.response) {
+            // "무를 수 없다" — 서명은 재서명도 거절도 할 수 없다.
+            ParticipantResponse.SIGNED -> throw OneButtonDialogException(MSG_ALREADY_OATHED)
+            ParticipantResponse.REJECTED -> throw OneButtonDialogException(MSG_ALREADY_HANDLED)
+            ParticipantResponse.WAITING -> Unit
         }
         if (KstDeadlineCalculator.isExpired(challenge.deadline, nowKst())) {
             throw OneButtonDialogException(MSG_EXPIRED)
         }
         return challenge
     }
+
+    /**
+     * 응답이 반영된 [challenge] 의 상태를 [ChallengeResponses.settle] 로 정하고 저장한다. 계약서도 함께 —
+     * 시작이면 최종 렌더 + 확정 + 인증 행 생성, 대기면 본문만 다시 렌더, 파기면 손대지 않는다(계약 §2.3).
+     *
+     * 🔴 상태 규칙을 여기 쓰지 않는다 — `settle` 을 부를 뿐이다.
+     */
+    private fun settle(challenge: Challenge, actor: Long): Challenge {
+        val challengeId = challenge.requiredId()
+        val status = ChallengeResponses.settle(challenge)
+        val saved = challengeRepository.save(challenge.copy(status = status))
+
+        // 🔴 파기(REJECTED)면 계약서를 건드리지 않는다 — 1:1 거절이 계약서를 그대로 보존하던 동작이다. 파기된 맹세는
+        //    마지막으로 서명된 모습 그대로 남는다(다시 렌더하면 남은 1명짜리 본문이 생긴다).
+        if (status == ChallengeStatus.REJECTED) return saved
+
+        val contract = contractRepository.findByChallengeId(challengeId)
+            ?: throw OneButtonDialogException(MSG_CONTRACT_MISSING)
+        if (contract.isFinalized) {
+            // 위 status 가드가 먼저 막지만 2차 방어선이다 — 확정된 계약서는 다시 렌더하지 않는다.
+            throw OneButtonDialogException(MSG_ALREADY_OATHED)
+        }
+        val users = userRepository.findAllByIds(saved.participants.map { it.userId })
+        contractRepository.save(
+            contract.copy(
+                content = renderContract(saved, users),
+                isFinalized = status == ChallengeStatus.IN_PROGRESS,
+            ),
+        )
+
+        if (status == ChallengeStatus.IN_PROGRESS) {
+            val createdAt = nowKst()
+            // uq_verifications_challenge_user 가 중복 시작의 안전망. saveAllAndFlush 라 위반이 여기서 잡힌다.
+            try {
+                verificationRepository.saveAllAndFlush(saved.signed.map { pendingVerification(challengeId, it.userId, createdAt) })
+            } catch (e: DataIntegrityViolationException) {
+                // 트랜잭션이 롤백되어 상태 변경도 함께 되돌아간다.
+                throw OneButtonDialogException(MSG_ALREADY_HANDLED)
+            }
+        }
+        return saved
+    }
+
+    /**
+     * 계약서 본문 — 거절·제외되지 않은 사람을 신청자 → 초대 순으로 (계약 §2.3).
+     * 규칙 문장은 **생성 시 3명 이상**이었을 때만이다 — 사람이 빠져 2명이 돼도 서명한 규칙은 남는다.
+     *
+     * 🔴 머리말 날짜는 **생성일**이다 — 렌더할 때마다 날짜가 바뀌면 같은 계약서의 머리말이 렌더마다 달라진다
+     * (ContractContent "머리말 날짜").
+     */
+    private fun renderContract(c: Challenge, users: Map<Long, User>): String = ContractContent.render(
+        parties = c.participants.filter { !it.rejected }.map {
+            ContractContent.Party(nickname = users[it.userId]?.nickname ?: UNKNOWN_NICKNAME, mission = it.mission)
+        },
+        betContent = c.betContent,
+        challengeDate = c.challengeDate,
+        oathDate = c.createdAt.toLocalDate(),
+        rule = ContractContent.ruleOf(c),
+    )
+
+    /** G11 — 행동한 사람과 거절·제외된 사람을 뺀 나머지 전원. */
+    private fun notifyOthers(c: Challenge, actor: Long, type: NotificationType, group: GroupNotice?) {
+        c.participants.filter { it.userId != actor && !it.rejected }
+            .forEach { publishNotification(it.userId, actor, type, c.requiredId(), group) }
+    }
+
+    private fun parseRejectRule(raw: String?): RejectRule {
+        if (raw == null) return RejectRule.CANCEL_ALL
+        return RejectRule.entries.firstOrNull { it.name == raw } ?: throw SnackbarException(MSG_REJECT_RULE_INVALID)
+    }
+
+    private fun usersOf(challenges: List<Challenge>): Map<Long, User> {
+        if (challenges.isEmpty()) return emptyMap()
+        return userRepository.findAllByIds(challenges.flatMap { c -> c.participants.map { it.userId } }.toSet())
+    }
+
+    private fun personOf(p: Participant, users: Map<Long, User>): PersonView = PersonView(
+        userId = p.userId,
+        nickname = users[p.userId]?.nickname ?: UNKNOWN_NICKNAME,
+        profileImageUrl = users[p.userId]?.profileImageUrl,
+    )
 
     /**
      * 마감 날짜 원문을 파싱하고 범위를 확인한다. 실패는 전부 [MSG_DATE_OUT_OF_RANGE] 한 문구다.
@@ -401,6 +515,7 @@ class ChallengeCommandService(
         actorId: Long,
         type: NotificationType,
         challengeId: Long,
+        group: GroupNotice?,
     ) {
         eventPublisher.publishEvent(
             ChallengeNotificationEvent(
@@ -408,6 +523,7 @@ class ChallengeCommandService(
                 actorId = actorId,
                 type = type,
                 challengeId = challengeId,
+                group = group,
             ),
         )
     }
@@ -431,9 +547,17 @@ class ChallengeCommandService(
      */
     private fun nowKst(): LocalDateTime = LocalDateTime.now(clock)
 
+    /** 3명 이상 — 규칙 문장·그룹 알림 문구의 기준. 생성 시 인원이다(참가자 행은 지워지지 않는다). */
+    private fun Challenge.isGroup(): Boolean = participants.size >= 3
+
+    private fun Challenge.requiredId(): Long = id ?: error("저장된 challenge 의 id 가 null 일 수 없습니다")
+
     companion object {
         /** 미션 / 내기 최대 길이 (trim 후). api-contract 확정값. */
         const val MAX_TEXT_LENGTH = 100
+
+        /** 초대 최대 인원 — 본인 포함 5명 (G7). */
+        const val MAX_INVITEES = 4
 
         // ── 사용자 노출 문구 (api-contract 확정. 변경 시 계약 + 슬라이스 테스트 동시 수정) ──
         const val MSG_SELF_CHALLENGE = "자기 자신에게는 챌린지를 걸 수 없어요"
@@ -449,6 +573,58 @@ class ChallengeCommandService(
         const val MSG_NOT_MY_SENT = "내가 보낸 도전장이 아니에요"
         const val MSG_ALREADY_OATHED = "이미 맹세를 마친 챌린지예요"
         const val MSG_CONTRACT_MISSING = "계약서를 찾을 수 없어요"
+
+        // ── group-challenge 계약 §1·§5 신규 ──
+        const val MSG_OPPONENTS_EMPTY = "함께할 친구를 골라주세요"
+        const val MSG_TOO_MANY_OPPONENTS = "최대 4명까지 함께할 수 있어요"
+        const val MSG_DUPLICATE_OPPONENT = "같은 친구를 두 번 고를 수 없어요"
+        const val MSG_REJECT_RULE_INVALID = "거절 규칙을 다시 선택해주세요"
+        const val MSG_NOT_MINE = "내 챌린지가 아니에요"
+        const val MSG_NOT_CHALLENGER = "신청자만 시작할 수 있어요"
+        const val MSG_CANNOT_START_NOW = "지금 시작할 수 없는 챌린지예요"
         private const val UNKNOWN_NICKNAME = "(알 수 없음)"
     }
 }
+
+/** 사람 한 명의 표시 정보. 탈퇴자는 익명화 닉네임 그대로, row 가 없으면 `(알 수 없음)`. */
+data class PersonView(
+    val userId: Long,
+    val nickname: String,
+    val profileImageUrl: String?,
+)
+
+/** 다른 참가자 한 명과 그 응답 (계약 §8·§9). */
+data class MemberView(
+    val person: PersonView,
+    val isChallenger: Boolean,
+    val response: ParticipantResponse,
+)
+
+/** 받은 도전장 1건 (계약 §9). */
+data class ReceivedChallengeView(
+    val challengeId: Long,
+    val challenger: PersonView,
+    val challengerMission: String,
+    val betContent: String,
+    val challengeDate: LocalDate,
+    val deadline: LocalDateTime,
+    val createdAt: LocalDateTime,
+    val rejectRule: RejectRule,
+    /** 나 포함, 거절자 제외. */
+    val participantCount: Int,
+    /** 신청자·나·거절자를 뺀 다른 초대자. 1:1 = 빈 목록. */
+    val members: List<MemberView>,
+)
+
+/** 시작 대기 1건 (계약 §8). */
+data class WaitingChallengeView(
+    val challengeId: Long,
+    val sentByMe: Boolean,
+    val rejectRule: RejectRule,
+    val canStartNow: Boolean,
+    val myMission: String,
+    val bet: String,
+    val deadline: LocalDateTime,
+    /** 나를 뺀 전원(거절자 포함), 신청자 → 초대 순. */
+    val members: List<MemberView>,
+)

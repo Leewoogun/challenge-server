@@ -1,5 +1,7 @@
 package com.lwg.challenge.service.challenge
 
+import com.lwg.challenge.domain.challenge.Challenge
+import com.lwg.challenge.domain.challenge.RejectRule
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 
@@ -8,13 +10,16 @@ import java.time.format.DateTimeFormatter
  *
  * **사용자 커스터마이즈는 비범위** — 서버가 정해진 문구로 채운다(spec).
  *
- * ## 🔴 언제 렌더하고 언제 굳는가 — **두 번 렌더한 뒤 굳는다**
+ * ## 🔴 언제 렌더하고 언제 굳는가 — **응답마다 렌더하고, 시작하면 굳는다**
  *
  * ```
- * 신청       → render(opponentMission = null)   → "(수락 시 기재)"
- * 수락+서명  → render(opponentMission = 실제값)  → 완성본으로 덮어씀
- * 그 이후    → 절대 다시 렌더하지 않는다
+ * 신청            → 초대받은 사람 미션 = "(수락 시 기재)"
+ * 응답(수락·거절)  → 서명한 사람 미션이 채워지고, 거절한 사람이 빠진다 (그룹)
+ * 시작            → 최종 렌더, is_finalized = true
+ * 그 이후         → 절대 다시 렌더하지 않는다
  * ```
+ *
+ * 1:1 은 수락 = 시작이라 지금처럼 **두 번**(신청·수락) 렌더된다.
  *
  * 신청 시점에 한 번만 굳히면 **상대 미션 자리가 영구히 `(수락 시 기재)` 로 남는다** —
  * 상대 미션은 수락 시점에야 정해지기 때문이다. 계약서의 존재 이유가 "양측의 약속" 인데
@@ -37,39 +42,69 @@ object ContractContent {
     /** 상대가 아직 수락하지 않은 구간에 들어가는 자리표시. */
     const val PENDING_MISSION = "(수락 시 기재)"
 
+    /** 본문에 오르는 당사자 1명 — 거절·제외된 사람은 호출부가 뺀다(계약 §2.3). */
+    data class Party(val nickname: String, val mission: String?)
+
+    /** G3 규칙 문장 (design §3.2, G23②). 화면 `ruleSentence` 슬롯도 이 문자열이다. */
+    const val RULE_CANCEL_ALL = "한 명이라도 거절하면 이 맹세는 깨진다."
+    const val RULE_CONTINUE = "거절하거나 시작 전까지 응답하지 않은 사람은 빠지고, 남은 사람끼리 맹세를 지킨다."
+
+    fun ruleSentenceOf(rule: RejectRule): String = when (rule) {
+        RejectRule.CANCEL_ALL -> RULE_CANCEL_ALL
+        RejectRule.CONTINUE -> RULE_CONTINUE
+    }
+
     /**
-     * @param opponentMission 상대 미션. **null 이면 아직 수락 전**이라 [PENDING_MISSION] 이 들어간다.
+     * 이 챌린지의 계약서에 들어가는 규칙 — **생성 시 3명 이상**이었을 때만이다. 2명은 null(본문 바이트 동일).
+     * 사람이 빠져 2명이 돼도 서명한 규칙은 남는다(참가자 행은 지워지지 않으므로 생성 시 인원 = 참가자 수).
+     *
+     * 🔴 본문 렌더([render] 의 `rule`)와 상세 응답의 `ruleSentence` 가 **둘 다 이 함수**를 쓴다(group-challenge G24) —
+     * 앱이 본문을 파싱하거나 문장 사본을 두지 않게, 그리고 두 출처가 갈리지 않게.
+     */
+    fun ruleOf(challenge: Challenge): RejectRule? = if (challenge.participants.size >= 3) challenge.rejectRule else null
+
+    fun ruleSentenceOf(challenge: Challenge): String? = ruleOf(challenge)?.let(::ruleSentenceOf)
+
+    /**
+     * @param parties 본문 순서(신청자 → 초대 순 — 나 기준이 아니다, 문서는 모두에게 같다). 2명 이상.
+     *   미션이 **null 이면 아직 수락 전**이라 [PENDING_MISSION] 이 들어간다.
      * @param challengeDate 챌린지 날짜. 마감은 이 날짜의 `24:00` 으로 적는다(아래 "마감 표기" 참조).
-     * @param oathDate 머리말의 맹세 날짜 = **챌린저가 서명한 날**(`challenges.created_at` 의 날짜).
-     *   수락 시 재렌더에도 같은 값을 넘긴다 — 아래 "머리말 날짜" 참조.
+     * @param oathDate 머리말의 맹세 날짜 = **신청자가 서명한 날**(`challenges.created_at` 의 날짜).
+     *   응답 시 재렌더에도 같은 값을 넘긴다 — 아래 "머리말 날짜" 참조.
+     * @param rule 규칙 문장. **null 이면 넣지 않는다** — 생성 시 2명이던 챌린지다. 🔴 2명의 본문은
+     *   group-challenge 이전과 **바이트 동일**해야 한다(`ContractContentTest`).
      */
     fun render(
-        challengerNickname: String,
-        challengerMission: String,
-        opponentNickname: String,
-        opponentMission: String?,
+        parties: List<Party>,
         betContent: String,
         challengeDate: LocalDate,
         oathDate: LocalDate,
+        rule: RejectRule?,
     ): String {
-        val challengerSubject = challengerNickname + wa(challengerNickname)
-        val opponentSubject = opponentNickname + neun(opponentNickname)
+        require(parties.size >= 2) { "계약서 당사자는 2명 이상이다: ${parties.size}" }
         val date = challengeDate.format(DATE)
         val signedDate = oathDate.format(DATE)
+        val missions = parties.joinToString("\n") { "· ${it.nickname}의 미션: ${it.mission ?: PENDING_MISSION}" }
+        val ruleLine = rule?.let { ruleSentenceOf(it) + "\n" }.orEmpty()
 
-        return """
-            영혼의 맹세
+        return "영혼의 맹세\n\n" +
+            "$signedDate, ${subjectOf(parties.map { it.nickname })}\n" +
+            "아래의 약속을 걸고 맹세한다.\n\n" +
+            "$missions\n" +
+            "· 내기: $betContent\n" +
+            "· 마감: $date 24:00\n\n" +
+            ruleLine +
+            "서명한 맹세는 무를 수 없다."
+    }
 
-            $signedDate, $challengerSubject $opponentSubject
-            아래의 약속을 걸고 맹세한다.
-
-            · ${challengerNickname}의 미션: $challengerMission
-            · ${opponentNickname}의 미션: ${opponentMission ?: PENDING_MISSION}
-            · 내기: $betContent
-            · 마감: $date 24:00
-
-            서명한 맹세는 무를 수 없다.
-        """.trimIndent()
+    /**
+     * 머리말 주어. 2명은 `A와 B는`(soul-oath 이래 그대로), 3명 이상은 `A, B, C는` — 나열의 조사를 반복하지 않는다
+     * (`A와 B와 C는` 은 문서체로 어색하다). 은/는 은 마지막 이름에만 붙는다.
+     */
+    private fun subjectOf(names: List<String>): String {
+        val last = names.last()
+        val head = if (names.size == 2) names[0] + wa(names[0]) + " " else names.dropLast(1).joinToString(", ") + ", "
+        return head + last + neun(last)
     }
 
     // ─── 마감 표기 ───────────────────────────────────────────────

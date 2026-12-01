@@ -1,8 +1,9 @@
 package com.lwg.challenge.integration
 
 import com.lwg.challenge.domain.challenge.Challenge
+import com.lwg.challenge.domain.challenge.oneOnOne
 import com.lwg.challenge.domain.challenge.ChallengeRepository
-import com.lwg.challenge.domain.challenge.ChallengeResult
+import com.lwg.challenge.domain.challenge.PairResult
 import com.lwg.challenge.domain.challenge.ChallengeStatus
 import com.lwg.challenge.domain.user.UserStatus
 import com.lwg.challenge.infra.entity.auth.UserEntity
@@ -214,7 +215,7 @@ class ChallengeHistoryQueryIntegrationTest {
     private fun seed(challengeDate: LocalDate, status: ChallengeStatus, completedAt: LocalDateTime?): Long =
         // group-challenge-schema — 참가자 행까지 한 번에 들어가도록 도메인 저장소로 시드한다.
         challengeRepository.save(
-            Challenge(
+            oneOnOne(
                 id = null,
                 challengerId = me,
                 opponentId = friend,
@@ -224,7 +225,7 @@ class ChallengeHistoryQueryIntegrationTest {
                 challengeDate = challengeDate,
                 deadline = challengeDate.plusDays(1).atStartOfDay(),
                 status = status,
-                result = if (status == ChallengeStatus.COMPLETED) ChallengeResult.CHALLENGER_WIN else null,
+                result = if (status == ChallengeStatus.COMPLETED) PairResult.CHALLENGER_WIN else null,
                 createdAt = KstTime.now(),
                 completedAt = completedAt,
                 forfeitedBy = null,

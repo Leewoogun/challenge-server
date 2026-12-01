@@ -1,8 +1,10 @@
 package com.lwg.challenge.service.challenge
 
+import com.lwg.challenge.domain.challenge.result
 import com.lwg.challenge.core.time.KstTime
 import com.lwg.challenge.domain.challenge.Challenge
-import com.lwg.challenge.domain.challenge.ChallengeResult
+import com.lwg.challenge.domain.challenge.oneOnOne
+import com.lwg.challenge.domain.challenge.PairResult
 import com.lwg.challenge.domain.challenge.ChallengeStatus
 import com.lwg.challenge.domain.userrecord.UserRecord
 import com.lwg.challenge.domain.verification.Verification
@@ -65,7 +67,7 @@ class ChallengeJudgementServiceTest {
         challenges.put(challenge(ChallengeStatus.IN_PROGRESS))
     }
 
-    private fun challenge(status: ChallengeStatus, result: ChallengeResult? = null) = Challenge(
+    private fun challenge(status: ChallengeStatus, result: PairResult? = null) = oneOnOne(
         id = CHALLENGE_ID,
         challengerId = CHALLENGER,
         opponentId = OPPONENT,
@@ -109,7 +111,7 @@ class ChallengeJudgementServiceTest {
 
         val challenge = judged()
         assertEquals(ChallengeStatus.COMPLETED, challenge.status)
-        assertEquals(ChallengeResult.DRAW, challenge.result)
+        assertEquals(PairResult.DRAW, challenge.result)
         assertEquals(now, challenge.completedAt, "completedAt 은 판정 시각(주입된 Clock)이다")
 
         listOf(CHALLENGER, OPPONENT).forEach { userId ->
@@ -140,7 +142,7 @@ class ChallengeJudgementServiceTest {
 
         assertTrue(service.judge(CHALLENGE_ID))
 
-        assertEquals(ChallengeResult.CHALLENGER_WIN, judged().result)
+        assertEquals(PairResult.CHALLENGER_WIN, judged().result)
         assertEquals(VerificationStatus.VERIFIED, statusOf(CHALLENGER), "인증한 쪽은 건드리지 않는다")
         assertEquals(VerificationStatus.FAILED, statusOf(OPPONENT))
 
@@ -164,7 +166,7 @@ class ChallengeJudgementServiceTest {
 
         service.judge(CHALLENGE_ID)
 
-        assertEquals(ChallengeResult.OPPONENT_WIN, judged().result)
+        assertEquals(PairResult.OPPONENT_WIN, judged().result)
         assertEquals(1, userRecords.findByUserId(OPPONENT)!!.wins)
         assertEquals(1, userRecords.findByUserId(CHALLENGER)!!.losses)
     }
@@ -176,7 +178,7 @@ class ChallengeJudgementServiceTest {
 
         assertTrue(service.judge(CHALLENGE_ID))
 
-        assertEquals(ChallengeResult.BOTH_LOSE, judged().result)
+        assertEquals(PairResult.BOTH_LOSE, judged().result)
         assertEquals(VerificationStatus.FAILED, statusOf(CHALLENGER))
         assertEquals(VerificationStatus.FAILED, statusOf(OPPONENT))
 
@@ -203,7 +205,7 @@ class ChallengeJudgementServiceTest {
     fun `verification row 가 아예 없으면 미인증으로 보고 row 를 만들지 않는다`() {
         assertTrue(service.judge(CHALLENGE_ID))
 
-        assertEquals(ChallengeResult.BOTH_LOSE, judged().result)
+        assertEquals(PairResult.BOTH_LOSE, judged().result)
         assertTrue(verifications.all().isEmpty(), "배치가 없던 인증 row 를 만들면 안 된다")
         assertEquals(1, userRecords.findByUserId(CHALLENGER)!!.losses)
         assertEquals(1, userRecords.findByUserId(OPPONENT)!!.losses)
@@ -215,7 +217,7 @@ class ChallengeJudgementServiceTest {
 
         service.judge(CHALLENGE_ID)
 
-        assertEquals(ChallengeResult.CHALLENGER_WIN, judged().result)
+        assertEquals(PairResult.CHALLENGER_WIN, judged().result)
         assertEquals(1, verifications.all().size, "상대 row 를 새로 만들면 안 된다")
     }
 
@@ -228,7 +230,7 @@ class ChallengeJudgementServiceTest {
 
         service.judge(CHALLENGE_ID)
 
-        assertEquals(ChallengeResult.CHALLENGER_WIN, judged().result)
+        assertEquals(PairResult.CHALLENGER_WIN, judged().result)
         assertEquals(savesBefore, verifications.saveCount, "FAILED → FAILED 는 불필요한 UPDATE 다")
     }
 
@@ -271,7 +273,7 @@ class ChallengeJudgementServiceTest {
      */
     @Test
     fun `이미 COMPLETED 인 챌린지는 판정하지 않고 아무것도 저장하지 않는다`() {
-        challenges.put(challenge(ChallengeStatus.COMPLETED, ChallengeResult.DRAW))
+        challenges.put(challenge(ChallengeStatus.COMPLETED, PairResult.DRAW))
         seedVerification(CHALLENGER, VerificationStatus.VERIFIED)
         seedVerification(OPPONENT, VerificationStatus.VERIFIED)
         challenges.resetSaveCount()
@@ -280,7 +282,7 @@ class ChallengeJudgementServiceTest {
 
         assertEquals(0, challenges.saveCount, "저장 호출이 0 건이어야 한다")
         assertTrue(userRecords.all().isEmpty(), "전적이 한 줄도 생기면 안 된다")
-        assertEquals(ChallengeResult.DRAW, judged().result, "기존 result 가 덮이면 안 된다")
+        assertEquals(PairResult.DRAW, judged().result, "기존 result 가 덮이면 안 된다")
     }
 
     @Test
@@ -350,42 +352,27 @@ class ChallengeJudgementServiceTest {
     // ─── 기권 (challenge-forfeit T-B1·T-B3) ──────────────────────
 
     /**
-     * 🔴 **판정은 `forfeited_by` 를 읽는다** — 배치가 소급 판정할 때도 같은 코드를 탄다.
+     * 🔴 **판정은 참가자의 `forfeited` 를 읽는다** — 배치가 소급 판정할 때도 같은 코드를 탄다.
      *
      * 기권 경로 전체는 [ChallengeForfeitServiceTest] 가 본다. 여기서 따로 보는 이유는
      * *"`judge()` 자체가 기권을 안다"* 는 것이 **두 경로가 갈릴 수 없는 근거**이기 때문이다.
      * 기권 판정을 `ChallengeForfeitService` 안으로 옮기면 이 테스트만 깨진다 — 그게 이 테스트의 값이다.
      */
     @Test
-    fun `forfeited_by 가 있으면 인증 여부와 무관하게 반대편이 이긴다`() {
-        challenges.put(challenge(ChallengeStatus.IN_PROGRESS).copy(forfeitedBy = CHALLENGER))
+    fun `기권자가 있으면 인증 여부와 무관하게 반대편이 이긴다`() {
+        challenges.put(challenge(ChallengeStatus.IN_PROGRESS).updateParticipant(CHALLENGER) { it.copy(forfeited = true) })
         // 🔴 양쪽 다 미인증 — 기권이 없었다면 BOTH_LOSE 다.
         seedVerification(CHALLENGER, VerificationStatus.PENDING)
         seedVerification(OPPONENT, VerificationStatus.PENDING)
 
         assertTrue(service.judge(CHALLENGE_ID))
 
-        assertEquals(ChallengeResult.OPPONENT_WIN, judged().result)
+        assertEquals(PairResult.OPPONENT_WIN, judged().result)
         assertEquals(1, userRecords.findByUserId(OPPONENT)!!.wins)
         assertEquals(1, userRecords.findByUserId(CHALLENGER)!!.losses)
     }
 
-    /**
-     * 🔴 **당사자가 아닌 기권자는 조용히 무시하지 않고 터뜨린다.**
-     *
-     * 정상 경로에서는 도달할 수 없다 — `ChallengeForfeitService` 가 당사자 검증을 통과한
-     * 요청자만 이 컬럼에 쓴다. 그래도 `null` 로 떨어뜨리지 않는 이유는, 그렇게 하면
-     * **깨진 데이터가 "기권이 없던 것" 으로 판정되어 잘못된 승패로 덮이기** 때문이다.
-     * 승패는 소급 정정이 불가능하므로 조용한 오답보다 시끄러운 실패가 낫다.
-     * (배치는 건별로 예외를 세고 넘어가므로 한 건이 나머지를 막지 않는다 — Runner KDoc.)
-     */
-    @Test
-    fun `당사자가 아닌 사람이 기권자로 기록돼 있으면 판정이 터진다`() {
-        challenges.put(challenge(ChallengeStatus.IN_PROGRESS).copy(forfeitedBy = 999L))
-
-        assertThrows<IllegalStateException> { service.judge(CHALLENGE_ID) }
-
-        assertTrue(userRecords.all().isEmpty(), "전적이 쌓이면 안 된다")
-    }
+    // 🔴 `당사자가 아닌 사람이 기권자로 기록돼 있으면 판정이 터진다` 는 삭제했다 (group-challenge) — 기권이 참가자 행의
+    //    플래그(`forfeited`)가 되면서 *"당사자가 아닌 기권자"* 는 표현할 수 없는 상태가 됐다. 지킬 대상이 사라진 테스트다.
 
 }

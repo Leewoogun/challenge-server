@@ -5,7 +5,8 @@ import com.lwg.challenge.controller.common.BaseResponse
 import com.lwg.challenge.controller.common.WIRE_DATETIME
 import com.lwg.challenge.domain.challenge.ChallengeStatus
 import com.lwg.challenge.domain.challenge.Outcome
-import com.lwg.challenge.domain.challenge.RelativeParty
+import com.lwg.challenge.domain.challenge.ParticipantResponse
+import com.lwg.challenge.domain.challenge.RejectRule
 import io.swagger.v3.oas.annotations.media.Schema
 import java.time.LocalDateTime
 
@@ -19,33 +20,23 @@ import java.time.LocalDateTime
  * 🔴 수락 전 맹세 화면(oath)도 이 응답을 쓴다. 그 화면을 여는 사람은 항상 받은 사람이라
  *    신청자가 `opponent` 로 나간다.
  */
-@Schema(description = "챌린지 상세 + 계약서 + 양측 서명")
+@Schema(description = "챌린지 상세 + 계약서 + 참가자별 서명·인증·결과")
 data class ChallengeDetailResponse(
     val data: ChallengeDetailData,
 ) : BaseResponse()
 
+/**
+ * 챌린지 상세 (group-challenge 계약 §2).
+ *
+ * 🔴 ①까지의 `me`/`opponent`/`myResult`/`forfeitedBy` 와 계약서 서명 4필드는 **삭제**됐다 — 전부
+ * [participants] 의 칸이다. 같은 사실을 두 군데 두지 않는다(하위 호환 없음, 서버·앱 동시 배포).
+ */
 @Schema(description = "챌린지 상세")
 data class ChallengeDetailData(
     @field:Schema(example = "7")
     val challengeId: Long,
     @field:Schema(example = "IN_PROGRESS")
     val status: ChallengeStatus,
-    /**
-     * 내 시점 결과 — `WIN` / `LOSE` / `DRAW` / `BOTH_LOSE`. **`status == COMPLETED` 가 아니면 항상 null.**
-     * 홈 카드(`/challenges/active`)의 `myResult` 와 같은 enum 이다.
-     *
-     * 🔴 null 이어도 **키는 항상 나간다** (`@JsonInclude(NON_NULL)` 미설정 — #24 선례).
-     */
-    @field:Schema(example = "WIN", nullable = true)
-    val myResult: Outcome?,
-    /**
-     * 기권한 쪽 — `ME` / `OPPONENT`. **null = 기권 없이 끝났거나 아직 안 끝났다** (challenge-forfeit).
-     *
-     * 🔴 값이 있으면 [status] 는 반드시 `COMPLETED` 이고 [myResult] 는 기권자의 패배다.
-     * 🔴 null 이어도 **키는 항상 나간다** (`@JsonInclude(NON_NULL)` 미설정 — #24 선례).
-     */
-    @field:Schema(example = "OPPONENT", nullable = true, description = "기권한 쪽 (ME / OPPONENT). null = 기권 없음")
-    val forfeitedBy: RelativeParty?,
     @field:Schema(example = "2026-08-03")
     val challengeDate: String,
     @field:Schema(example = "2026-08-04 00:00:00", description = "KST 기준")
@@ -53,63 +44,63 @@ data class ChallengeDetailData(
     val deadline: LocalDateTime,
     @field:Schema(example = "커피 사기")
     val betContent: String,
-    val me: MyPartyDto,
-    val opponent: PartyDto,
-    /** 계약서. 아직 없으면 null. */
+    @field:Schema(example = "CANCEL_ALL", description = "누가 거절하면 (G3). 2명은 항상 CANCEL_ALL")
+    val rejectRule: RejectRule,
+    @field:Schema(
+        nullable = true,
+        example = "거절하거나 시작 전까지 응답하지 않은 사람은 빠지고, 남은 사람끼리 맹세를 지킨다.",
+        description = "계약서 본문에 실린 규칙 문장(G3·G24) — 본문과 같은 출처의 같은 문자열. 본문에 없으면 null " +
+            "(2명 챌린지 · 계약서 없는 옛 행). 생성 시 3명 이상이었으면 2명으로 줄어도 non-null. 앱은 non-null 일 때만 '거절 시' 행을 그린다",
+    )
+    val ruleSentence: String?,
+    @field:Schema(
+        example = "false",
+        description = "\"지금 시작\" 가능 여부 — 서버 판정(신청자 ∧ CONTINUE ∧ PENDING ∧ 마감 전 ∧ 서명 2명+ ∧ 대기 1명+). " +
+            "앱은 조건을 다시 세우지 않는다",
+    )
+    val canStartNow: Boolean,
+    @field:Schema(description = "나 → 신청자 → 초대 순. 거절자 포함 전원(2~5명)")
+    val participants: List<ParticipantDto>,
+    @field:Schema(nullable = true, description = "계약서가 없는 옛 행이면 null")
     val contract: ContractDto?,
 )
 
-/** 요청자 본인. 앱이 쓰지 않으므로 `userId` 는 내리지 않는다. */
-@Schema(description = "챌린지 당사자 중 나")
-data class MyPartyDto(
-    @field:Schema(example = "이우건")
-    val nickname: String,
-    @field:Schema(nullable = true)
-    val profileImageUrl: String?,
-    /** 내가 받은 사람이고 아직 수락 전이면 null (V5 이후 `opponent_mission` nullable). */
-    @field:Schema(example = "운동 1시간", nullable = true)
-    val mission: String?,
-)
-
-@Schema(description = "챌린지 당사자 중 상대")
-data class PartyDto(
+@Schema(description = "참가자 한 명")
+data class ParticipantDto(
     @field:Schema(example = "42")
     val userId: Long,
     @field:Schema(example = "민수")
     val nickname: String,
     @field:Schema(nullable = true)
     val profileImageUrl: String?,
-    /** 상대가 아직 수락 전이면 null (V5 이후 `opponent_mission` nullable). */
-    @field:Schema(example = "운동 1시간", nullable = true)
+    @field:Schema(example = "false")
+    val isMe: Boolean,
+    @field:Schema(example = "true")
+    val isChallenger: Boolean,
+    @field:Schema(example = "SIGNED", allowableValues = ["SIGNED", "WAITING", "REJECTED"])
+    val response: ParticipantResponse,
+    @field:Schema(example = "운동 1시간", nullable = true, description = "SIGNED 면 non-null")
     val mission: String?,
+    @field:Schema(example = "{\"v\":1,\"g\":1000,\"s\":[[10,20,30,40]]}", nullable = true, description = "SIGNED 면 non-null")
+    val signature: String?,
+    @field:Schema(example = "2026-08-03 11:25:00", nullable = true, description = "KST 기준. SIGNED 면 non-null")
+    @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = WIRE_DATETIME)
+    val signedAt: LocalDateTime?,
+    @field:Schema(example = "false")
+    val forfeited: Boolean,
+    @field:Schema(
+        example = "WIN",
+        nullable = true,
+        description = "서버 판정값. 판정 전 null — 진행 중 그룹의 기권자만 기권 즉시 LOSE",
+    )
+    val outcome: Outcome?,
+    @field:Schema(nullable = true, description = "인증 행이 있는 참가자(시작된 챌린지의 서명자)만")
+    val verification: PartyVerificationDto?,
 )
 
-@Schema(description = "영혼의 맹세 계약서")
+@Schema(description = "영혼의 맹세 계약서 — 본문과 완결 여부. 서명은 참가자에 있다")
 data class ContractDto(
     val content: String,
-    @field:Schema(description = "양측 서명 완료 여부. true 인 시점에만 챌린지가 IN_PROGRESS 다")
+    @field:Schema(description = "시작 = 계약 완결. true 인 시점에만 챌린지가 IN_PROGRESS 다")
     val isFinalized: Boolean,
-    /**
-     * 서명 벡터 스트로크 JSON **문자열**. **null = 미서명.**
-     *
-     * ## 🔴 `@JsonRawValue` 를 쓰지 않는다 — 요청과 대칭이어야 한다
-     *
-     * raw 로 내보내면(= JSON 객체로) 모바일은 `JsonElement` 를 받아 **다시 문자열로 인코딩한 뒤**
-     * 자기 코덱에 넘겨야 한다. **그 재인코딩이 키 순서·공백을 바꿀 수 있고, 그게 정확히 §4.2 의
-     * "무손실" 이 깨지는 지점이다.** 요청도 문자열이므로(§4.4) 응답도 문자열이라야
-     * **DB 에 들어간 바이트가 그대로 돌아온다.**
-     *
-     * ⚠️ [mySignedAt] 과 항상 **함께** 채워진다. 한쪽만 있는 조합은 서버가 만들지 않으며,
-     * 나타났다면 저장이 깨진 것이다 (모바일이 그 조합을 "불러오지 못함" 으로 그린다).
-     */
-    @field:Schema(example = "{\"v\":1,\"g\":1000,\"s\":[[123,456,130,460]]}")
-    val mySignature: String?,
-    @field:Schema(example = "2026-08-03 11:20:00")
-    @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = WIRE_DATETIME)
-    val mySignedAt: LocalDateTime?,
-    @field:Schema(example = "{\"v\":1,\"g\":1000,\"s\":[[10,20,30,40]]}")
-    val opponentSignature: String?,
-    @field:Schema(example = "2026-08-03 11:25:00")
-    @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = WIRE_DATETIME)
-    val opponentSignedAt: LocalDateTime?,
 )

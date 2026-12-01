@@ -1,8 +1,15 @@
 package com.lwg.challenge.service.friendrecord
 
 import com.lwg.challenge.domain.challenge.Challenge
-import com.lwg.challenge.domain.challenge.ChallengeResult
+import com.lwg.challenge.domain.challenge.oneOnOne
+import com.lwg.challenge.domain.challenge.PairResult
 import com.lwg.challenge.domain.challenge.ChallengeStatus
+import com.lwg.challenge.domain.challenge.ChallengeVerdict
+import com.lwg.challenge.domain.challenge.Participant
+import com.lwg.challenge.domain.challenge.ParticipantRole
+import com.lwg.challenge.domain.challenge.RejectRule
+import com.lwg.challenge.domain.verification.Verification
+import com.lwg.challenge.domain.verification.VerificationStatus
 import com.lwg.challenge.domain.challenge.Outcome
 import com.lwg.challenge.domain.common.exception.OneButtonDialogException
 import com.lwg.challenge.domain.friend.Friend
@@ -11,8 +18,8 @@ import com.lwg.challenge.domain.friend.Friendship
 import com.lwg.challenge.domain.friend.FriendshipRepository
 import com.lwg.challenge.domain.friend.FriendshipStatus
 import com.lwg.challenge.domain.friend.UserSearchResult
-import com.lwg.challenge.domain.friendrecord.CompletedResultCount
 import com.lwg.challenge.domain.friendrecord.FriendChallengeRepository
+import com.lwg.challenge.service.challenge.FakeVerifications
 import com.lwg.challenge.domain.user.User
 import com.lwg.challenge.domain.user.UserRepository
 import com.lwg.challenge.domain.user.UserStatus
@@ -46,7 +53,8 @@ class FriendRecordServiceTest {
     private val users = FakeUsers()
     private val friendships = FakeFriendships()
     private val challenges = FakeFriendChallenges()
-    private val service = FriendRecordService(users, friendships, challenges, clock)
+    private val verifications = FakeVerifications()
+    private val service = FriendRecordService(users, friendships, challenges, verifications, clock)
 
     init {
         users.put(user(me, "나"))
@@ -60,15 +68,15 @@ class FriendRecordServiceTest {
     @Test
     fun `스코어 - 내가 건 것과 친구가 건 것이 모두 내 관점으로 집계된다`() {
         // 내가 challenger
-        completed(challenger = me, opponent = friend, result = ChallengeResult.CHALLENGER_WIN) // 내 승
-        completed(challenger = me, opponent = friend, result = ChallengeResult.OPPONENT_WIN) // 친구 승
+        completed(challenger = me, opponent = friend, result = PairResult.CHALLENGER_WIN) // 내 승
+        completed(challenger = me, opponent = friend, result = PairResult.OPPONENT_WIN) // 친구 승
         // 친구가 challenger — 역할 기준 값이 같아도 내 관점은 반대다
-        completed(challenger = friend, opponent = me, result = ChallengeResult.CHALLENGER_WIN) // 친구 승
-        completed(challenger = friend, opponent = me, result = ChallengeResult.OPPONENT_WIN) // 내 승
-        completed(challenger = friend, opponent = me, result = ChallengeResult.OPPONENT_WIN) // 내 승
-        completed(challenger = friend, opponent = me, result = ChallengeResult.DRAW)
-        completed(challenger = me, opponent = friend, result = ChallengeResult.BOTH_LOSE)
-        completed(challenger = friend, opponent = me, result = ChallengeResult.BOTH_LOSE)
+        completed(challenger = friend, opponent = me, result = PairResult.CHALLENGER_WIN) // 친구 승
+        completed(challenger = friend, opponent = me, result = PairResult.OPPONENT_WIN) // 내 승
+        completed(challenger = friend, opponent = me, result = PairResult.OPPONENT_WIN) // 내 승
+        completed(challenger = friend, opponent = me, result = PairResult.DRAW)
+        completed(challenger = me, opponent = friend, result = PairResult.BOTH_LOSE)
+        completed(challenger = friend, opponent = me, result = PairResult.BOTH_LOSE)
 
         val score = service.getRecord(me, friend).score
 
@@ -77,7 +85,7 @@ class FriendRecordServiceTest {
 
     @Test
     fun `스코어 - BOTH_LOSE 는 친구 승에 들어가지 않는다 (D3)`() {
-        completed(challenger = me, opponent = friend, result = ChallengeResult.BOTH_LOSE)
+        completed(challenger = me, opponent = friend, result = PairResult.BOTH_LOSE)
 
         val score = service.getRecord(me, friend).score
 
@@ -88,11 +96,11 @@ class FriendRecordServiceTest {
     @Test
     fun `스코어 - 친구 관점으로 부르면 승패가 정확히 뒤집히고 무 둘다패배는 그대로다`() {
         friendships.accepted(me, friend)
-        completed(challenger = me, opponent = friend, result = ChallengeResult.CHALLENGER_WIN)
-        completed(challenger = friend, opponent = me, result = ChallengeResult.CHALLENGER_WIN)
-        completed(challenger = friend, opponent = me, result = ChallengeResult.CHALLENGER_WIN)
-        completed(challenger = me, opponent = friend, result = ChallengeResult.DRAW)
-        completed(challenger = friend, opponent = me, result = ChallengeResult.BOTH_LOSE)
+        completed(challenger = me, opponent = friend, result = PairResult.CHALLENGER_WIN)
+        completed(challenger = friend, opponent = me, result = PairResult.CHALLENGER_WIN)
+        completed(challenger = friend, opponent = me, result = PairResult.CHALLENGER_WIN)
+        completed(challenger = me, opponent = friend, result = PairResult.DRAW)
+        completed(challenger = friend, opponent = me, result = PairResult.BOTH_LOSE)
 
         val mine = service.getRecord(me, friend).score
         val theirs = service.getRecord(friend, me).score
@@ -112,11 +120,11 @@ class FriendRecordServiceTest {
 
     @Test
     fun `불변식 - 스코어 4값의 합은 목록을 끝까지 넘긴 전체 건수와 같다`() {
-        ChallengeResult.entries.forEach { result ->
+        PairResult.entries.forEach { result ->
             completed(challenger = me, opponent = friend, result = result)
             completed(challenger = friend, opponent = me, result = result)
         }
-        completed(challenger = friend, opponent = me, result = ChallengeResult.OPPONENT_WIN)
+        completed(challenger = friend, opponent = me, result = PairResult.OPPONENT_WIN)
 
         val score = service.getRecord(me, friend).score
         val listed = drainAll(size = 3)
@@ -199,7 +207,7 @@ class FriendRecordServiceTest {
 
     @Test
     fun `커서 - nextChallengeId 는 다음 페이지 첫 항목의 id 이고 이번 페이지 마지막 id 가 아니다`() {
-        val ids = (1..5).map { completed(challenger = me, opponent = friend, result = ChallengeResult.DRAW) }
+        val ids = (1..5).map { completed(challenger = me, opponent = friend, result = PairResult.DRAW) }
 
         val first = service.getChallenges(me, friend, nextChallengeId = null, size = 2)
 
@@ -210,7 +218,7 @@ class FriendRecordServiceTest {
 
     @Test
     fun `커서 - isPageEnd 와 nextChallengeId null 은 모든 페이지에서 같은 말을 한다`() {
-        repeat(5) { completed(challenger = me, opponent = friend, result = ChallengeResult.DRAW) }
+        repeat(5) { completed(challenger = me, opponent = friend, result = PairResult.DRAW) }
 
         var next: Long? = null
         var pages = 0
@@ -226,7 +234,7 @@ class FriendRecordServiceTest {
 
     @Test
     fun `커서 - 정확히 size 건이면 한 페이지로 끝난다 (빈 다음 페이지를 만들지 않는다)`() {
-        repeat(2) { completed(challenger = me, opponent = friend, result = ChallengeResult.DRAW) }
+        repeat(2) { completed(challenger = me, opponent = friend, result = PairResult.DRAW) }
 
         val page = service.getChallenges(me, friend, null, size = 2)
 
@@ -242,7 +250,7 @@ class FriendRecordServiceTest {
                 challenger = friend,
                 opponent = me,
                 status = ChallengeStatus.COMPLETED,
-                result = ChallengeResult.CHALLENGER_WIN,
+                result = PairResult.CHALLENGER_WIN,
                 challengerMission = "친구 미션",
                 opponentMission = "내 미션",
             ),
@@ -253,6 +261,104 @@ class FriendRecordServiceTest {
         assertEquals("내 미션", card.myMission)
         assertEquals("친구 미션", card.friendMission)
         assertEquals(Outcome.LOSE, card.myResult)
+    }
+
+    // ─── 그룹 — 쌍 결과 (G6, group-challenge 계약 §12) ─────────────
+
+    /**
+     * 🔴 **N=3 시드로 불변식을 다시 세운다.** 그룹 결과(참가자 outcome)로 세면 나와 친구가 둘 다 이긴 판이 생겨
+     * 스코어 합이 목록보다 커지거나(두 칸) 4칸 밖으로 샌다. 쌍 결과로 세면 판 하나가 정확히 한 칸이다.
+     */
+    @Test
+    fun `그룹 - 둘 다 인증한 판은 그룹에선 둘 다 승이지만 쌍으로는 무승부다`() {
+        val id = group(verified = setOf(me, friend))
+
+        val score = service.getRecord(me, friend).score
+        val card = drainAll(size = 20).single { it.challengeId == id }
+
+        assertEquals(FriendScore(myWins = 0, friendWins = 0, draws = 1, bothLose = 0), score)
+        assertEquals(Outcome.DRAW, card.myResult, "카드 pill 도 쌍 결과다 (design §6.2)")
+        assertEquals(3, card.participantCount)
+    }
+
+    @Test
+    fun `그룹 - 쌍 조합 전수와 불변식`() {
+        // (내 인증, 친구 인증, 기권자) — 세 번째 참가자 stranger 는 미인증·비기권.
+        group(verified = setOf(me))                                   // 쌍: 나 WIN
+        group(verified = setOf(friend))                               // 쌍: 친구 WIN
+        group(verified = emptySet())                                  // 쌍: BOTH_LOSE
+        group(verified = setOf(me, friend))                           // 쌍: DRAW
+        group(verified = setOf(stranger), forfeited = setOf(friend))  // 쌍: 친구 기권 → 나 WIN (G4 의 N=2)
+        group(verified = emptySet(), forfeited = setOf(me, friend))   // 쌍: 둘 다 기권 → BOTH_LOSE (Q2)
+        completed(challenger = me, opponent = friend, result = PairResult.OPPONENT_WIN) // 1:1 은 저장값 그대로
+
+        val score = service.getRecord(me, friend).score
+        val listed = drainAll(size = 3)
+
+        assertEquals(FriendScore(myWins = 2, friendWins = 2, draws = 1, bothLose = 2), score)
+        assertEquals(7, listed.size)
+        assertEquals(listed.size, score.myWins + score.friendWins + score.draws + score.bothLose)
+        // 목록 pill 이 스코어와 같은 함수다 — 칸별 개수가 일치한다.
+        assertEquals(score.myWins, listed.count { it.myResult == Outcome.WIN })
+        assertEquals(score.friendWins, listed.count { it.myResult == Outcome.LOSE })
+        assertEquals(score.draws, listed.count { it.myResult == Outcome.DRAW })
+        assertEquals(score.bothLose, listed.count { it.myResult == Outcome.BOTH_LOSE })
+    }
+
+    @Test
+    fun `그룹 - 친구가 거절해 빠진 판은 두 사람의 판이 아니다`() {
+        group(verified = setOf(me), rejectedFriend = true)
+
+        assertEquals(FriendScore(0, 0, 0, 0), service.getRecord(me, friend).score)
+        assertTrue(drainAll(size = 20).isEmpty())
+    }
+
+    @Test
+    fun `1대1 판은 participantCount 가 2 다`() {
+        completed(challenger = me, opponent = friend, result = PairResult.DRAW)
+
+        assertEquals(2, drainAll(size = 20).single().participantCount)
+    }
+
+    /**
+     * 나·친구·stranger 3명 COMPLETED 판. 저장되는 그룹 outcome 은 실제 판정과 같은 [ChallengeVerdict.decideAll] 로 만든다 —
+     * 시드가 판정과 다른 값을 들고 있으면 이 테스트가 쌍 판정이 아니라 시드를 검증하게 된다.
+     */
+    private fun group(verified: Set<Long>, forfeited: Set<Long> = emptySet(), rejectedFriend: Boolean = false): Long {
+        val signedIds = listOfNotNull(me, if (rejectedFriend) null else friend, stranger)
+        val outcomes = ChallengeVerdict.decideAll(signedIds.map { ChallengeVerdict.Standing(it in verified, it in forfeited) })
+            .let { signedIds.zip(it).toMap() }
+        fun p(userId: Long, role: ParticipantRole) = Participant(
+            userId = userId, role = role, mission = "m$userId", signatureData = "s", signedAt = now,
+            rejected = false, outcome = outcomes[userId], forfeited = userId in forfeited,
+        )
+        val date = LocalDate.of(2026, 11, 20)
+        val id = challenges.add(
+            Challenge(
+                id = null,
+                participants = listOf(
+                    p(me, ParticipantRole.CHALLENGER),
+                    if (rejectedFriend) Participant.invited(friend).copy(rejected = true) else p(friend, ParticipantRole.OPPONENT),
+                    p(stranger, ParticipantRole.OPPONENT),
+                ),
+                betContent = "치킨",
+                challengeDate = date,
+                deadline = date.plusDays(1).atStartOfDay(),
+                status = ChallengeStatus.COMPLETED,
+                rejectRule = RejectRule.CONTINUE,
+                createdAt = now,
+                completedAt = now,
+            ),
+        )
+        verified.forEach { userId ->
+            verifications.save(
+                Verification(
+                    id = null, challengeId = id, userId = userId, status = VerificationStatus.VERIFIED,
+                    photoUrl = "k", verifiedAt = now, createdAt = now,
+                ),
+            )
+        }
+        return id
     }
 
     // ─── helpers ─────────────────────────────────────────────────
@@ -268,19 +374,19 @@ class FriendRecordServiceTest {
         return out
     }
 
-    private fun completed(challenger: Long, opponent: Long, result: ChallengeResult): Long =
+    private fun completed(challenger: Long, opponent: Long, result: PairResult): Long =
         challenges.add(challenge(challenger, opponent, ChallengeStatus.COMPLETED, result = result))
 
     private fun challenge(
         challenger: Long,
         opponent: Long,
         status: ChallengeStatus,
-        result: ChallengeResult? = null,
+        result: PairResult? = null,
         challengerMission: String = "친구 미션",
         opponentMission: String? = "상대 미션",
     ): Challenge {
         val date = LocalDate.of(2026, 11, 20)
-        return Challenge(
+        return oneOnOne(
             id = null,
             challengerId = challenger,
             opponentId = opponent,
@@ -325,15 +431,16 @@ class FriendRecordServiceTest {
             return id
         }
 
-        private fun between(me: Long, friendId: Long) = store.filter {
-            (it.challengerId == me && it.opponentId == friendId) || (it.challengerId == friendId && it.opponentId == me)
+        /** JPQL 의 사본 — 종료 판은 둘 다 서명, 진행 중은 둘 다 거절 안 함(FriendChallengeJpaRepository KDoc). */
+        private fun between(me: Long, friendId: Long) = store.filter { c ->
+            val a = c.participantOf(me)
+            val b = c.participantOf(friendId)
+            a != null && b != null && !a.rejected && !b.rejected &&
+                (c.status != ChallengeStatus.COMPLETED || (a.signedAt != null && b.signedAt != null))
         }
 
-        override fun countCompletedResults(me: Long, friendId: Long): List<CompletedResultCount> =
-            between(me, friendId)
-                .filter { it.status == ChallengeStatus.COMPLETED }
-                .groupBy { it.challengerId to it.result!! }
-                .map { (key, rows) -> CompletedResultCount(key.first, key.second, rows.size) }
+        override fun findAllCompleted(me: Long, friendId: Long): List<Challenge> =
+            between(me, friendId).filter { it.status == ChallengeStatus.COMPLETED }
 
         override fun findOngoing(me: Long, friendId: Long, now: LocalDateTime): List<Challenge> {
             lastOngoingNow = now

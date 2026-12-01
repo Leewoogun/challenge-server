@@ -11,16 +11,18 @@ import java.time.LocalDateTime
 interface ChallengeRepository {
 
     /**
-     * 특정 사용자가 challenger 이거나 opponent 인 챌린지 중, 상태가 [statuses] 에 속한 것을
-     * `deadline` 오름차순으로 반환.
+     * [userId] 가 **서명한 당사자이고 기권하지 않은** 챌린지 중 상태가 [statuses] 에 속한 것을 `deadline` 오름차순으로.
      *
      * home-feed 응답에서 사용. IN_PROGRESS 만 넘기면 진행 중 챌린지 목록이 된다.
+     *
+     * 🔴 **기권하지 않은** 이 조건인 이유 — 진행 중 목록은 *"내가 지금 인증할 수 있는 것"* 이다(design §5.3).
+     * 1:1 기권은 즉시 `COMPLETED` 라 이 조건에 닿지 않고, 그룹에서 남은 사람이 2명 이상일 때 기권한 사람만
+     * 걸러진다(group-challenge 계약 §10, pm 확인 Q1). 거절·제외된 참가자 행도 서명이 없어 빠진다.
      */
     fun findActiveByUser(userId: Long, statuses: Collection<ChallengeStatus>): List<Challenge>
 
     /**
-     * 최근 판정된 챌린지 — `(challenger = :u OR opponent = :u) AND status = COMPLETED
-     * AND completed_at > :since`, `completed_at DESC`.
+     * 최근 판정된 챌린지 — `내가 서명한 당사자 AND status = COMPLETED AND completed_at > :since`, `completed_at DESC`.
      *
      * 홈 목록(`/challenges/active`)이 진행 중 카드 **뒤에** 이어 붙이는 결과 카드다 (계약 §2.3).
      *
@@ -43,7 +45,7 @@ interface ChallengeRepository {
     fun findRecentlyCompletedByUser(userId: Long, since: LocalDateTime): List<Challenge>
 
     /**
-     * 계약서 보관함 — `(challenger = :u OR opponent = :u) AND status = COMPLETED` 중
+     * 계약서 보관함 — `내가 서명한 당사자 AND status = COMPLETED` 중
      * **귀속 날짜가 `[monthStart, nextMonthStart)` 에 드는 것**을 `귀속 날짜 DESC, id DESC` 로 반환
      * (mypage T-B1, 2026-08-28 월 단위 개정 → 2026-11-16 귀속 날짜 개정).
      *
@@ -117,17 +119,20 @@ interface ChallengeRepository {
     fun findById(id: Long): Challenge?
 
     /**
-     * id 로 단건 조회 + **행 잠금** (`PESSIMISTIC_WRITE`). 없으면 null. **기권 전용.**
+     * id 로 단건 조회 + **행 잠금** (`PESSIMISTIC_WRITE`). 없으면 null. **상태를 바꾸는 쓰기 전용**
+     * (기권 · 그룹 이후 수락·거절·지금 시작·취소).
      *
      * ⚠️ **로그에서 찾을 때는 `for no key update` 로 검색해라.** Hibernate 6 의 PostgreSQL
      * 방언이 `PESSIMISTIC_WRITE` 를 그렇게 렌더한다(2026-09-05 실구동 로그 실측) —
      * `for update` 로 grep 하면 **0건이 나오고, 잠금이 안 걸린 줄로 오해하게 된다.**
      * 두 잠금 모드는 서로 충돌하므로 동시 기권을 직렬화하는 목적에는 차이가 없다.
      *
-     * ## 🔴 왜 기권만 잠그는가 — 여기만 두 사람이 같은 row 를 동시에 노린다
+     * ## 🔴 왜 잠그는가 — 여러 사람이 같은 row 를 동시에 노린다
      *
-     * 기권은 **양쪽 당사자 모두가 부를 수 있는 유일한 상태 전이**다. 수락·거절은 opponent 만,
-     * 취소는 challenger 만 부를 수 있어 요청자가 애초에 한 명이다. 판정 배치는 단일 스레드다.
+     * 1:1 에서는 기권만 양쪽이 부를 수 있었다(수락·거절은 opponent, 취소는 challenger 혼자). **그룹에서는
+     * 수락·거절도 여러 사람이 동시에 부른다** — 잠그지 않으면 두 사람이 동시에 마지막 응답을 보낼 때 둘 다
+     * *"아직 대기자가 있다"* 를 읽어 **아무도 시작시키지 않거나**, 지금 시작과 마지막 수락이 겹쳐 시작이 두 번
+     * 일어난다(group-challenge). 판정 배치는 단일 스레드다.
      *
      * 잠금 없이 두면 이렇게 깨진다 — READ COMMITTED 에서 두 트랜잭션이 **둘 다** `IN_PROGRESS`
      * 를 읽고 통과한 뒤, 나중 것이 앞 것의 기권자와 결과를 **덮어쓰고 전적을
@@ -147,9 +152,11 @@ interface ChallengeRepository {
     fun findByIdForUpdate(id: Long): Challenge?
 
     /**
-     * 받은 도전장 목록 — 내가 `opponent` 인 `PENDING` 챌린지 중 **마감이 지나지 않은 것**.
+     * 받은 도전장 목록 — 내가 **아직 응답하지 않은(`WAITING`) 초대받은 사람**인 `PENDING` 챌린지 중
+     * **마감이 지나지 않은 것**. `created_at DESC`.
      *
-     * `created_at DESC` 정렬. 챌린저 정보(닉네임/프로필)를 users JOIN 으로 함께 가져와 N+1 을 피한다.
+     * 그룹에서 서명하면 이 목록에서 빠지고 [findWaitingByUser] 로 간다(group-challenge 계약 §9).
+     * 사람 정보는 호출부가 참가자 id 로 한 번에 조회한다.
      *
      * 마감 지난 row 는 DB 에서 `PENDING` 인 채로 남고 **응답에서만 제외**된다 (lazy expiry —
      * `EXPIRED` 로 전이시킬 배치가 아직 없다. challenge-create spec 리스크 항목).
@@ -157,12 +164,23 @@ interface ChallengeRepository {
      * @param opponentId 조회자(= 도전장을 받은 사람) id
      * @param now 마감 비교 기준 시각. **KST LocalDateTime** — `challenges.deadline` 과 같은 축이어야 한다 (ADR-0010).
      */
-    fun findReceivedPending(opponentId: Long, now: LocalDateTime): List<ReceivedChallenge>
+    fun findReceivedPending(opponentId: Long, now: LocalDateTime): List<Challenge>
+
+    /**
+     * 시작 대기 목록 (G19·G20) — 내가 **서명한**(신청자 포함) `PENDING` 챌린지 중 마감이 지나지 않은 것. `id DESC`.
+     *
+     * 1:1 보낸 도전장도 여기 든다(G20). [findReceivedPending] 과 합치면 *"내가 응답할 것"* 과
+     * *"남을 기다리는 것"* 이 한 목록이 된다 — 홈이 두 섹션으로 가르는 이유가 그것이라 나눴다.
+     * 같은 lazy expiry(`deadline > :now`)를 쓴다.
+     *
+     * 페이지네이션이 없다 — 대상이 마감 전 `PENDING`(마감 최대 3개월)뿐이라 상한이 있다(계약 §8).
+     */
+    fun findWaitingByUser(userId: Long, now: LocalDateTime): List<Challenge>
 
     /**
      * [ids] 중 [opponentId] 가 **아직 응답을 기다리고 있는** 챌린지의 id 집합.
      *
-     * `OPPONENT 참가자가 :opponentId AND id IN :ids AND status = PENDING AND deadline > :now`.
+     * `:opponentId 가 WAITING 인 OPPONENT 참가자 AND id IN :ids AND status = PENDING AND deadline > :now`.
      * 알림 목록의 `referencePending` 산출에 쓴다 — 한 페이지의 `CHALLENGE_REQUEST` 참조 id 를
      * 모아 **한 번에** 묻는다 (`NotificationQueryService` KDoc).
      *
@@ -221,7 +239,11 @@ interface ChallengeRepository {
      */
     fun findDueByStatus(statuses: Collection<ChallengeStatus>, now: LocalDateTime): List<Challenge>
 
-    /** 저장 (id == null 이면 INSERT, 있으면 MERGE). 상태 전이(수락/거절)에 사용. */
+    /**
+     * 저장 (id == null 이면 INSERT, 있으면 MERGE). 참가자 행(미션·서명·거절·결과·기권)까지 함께 쓴다 —
+     * 참가자를 쓰는 저장소는 이것 하나다(서명이 계약서 저장소에서 옮겨 왔다, group-challenge).
+     * 참가자는 추가만 된다 — 생성 이후 참가자 구성은 바뀌지 않는다.
+     */
     fun save(challenge: Challenge): Challenge
 
     /**
@@ -240,7 +262,7 @@ interface ChallengeRepository {
     fun deleteById(id: Long)
 
     /**
-     * [userId] 가 **challenger 인 `PENDING`** 챌린지를 전부 물리 삭제. **회원탈퇴 전용** (mypage T-B4).
+     * [userId] 가 **challenger 인 `PENDING`** 챌린지를 전부 물리 삭제(그룹이면 서명한 다른 사람이 있어도 통째로). **회원탈퇴 전용** (mypage T-B4).
      *
      * ## 🔴 왜 보낸 것만 지우고 받은 것은 두는가 — 정책의 절반이 반대 방향이다
      *

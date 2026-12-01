@@ -9,6 +9,7 @@ import com.lwg.challenge.service.challenge.ChallengeForfeitService
 import com.lwg.challenge.service.challenge.ChallengeHistoryPage
 import com.lwg.challenge.service.challenge.ChallengeHistoryService
 import com.lwg.challenge.service.challenge.ChallengeHistoryView
+import com.lwg.challenge.service.challenge.HistoryOtherView
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
@@ -88,9 +89,8 @@ class ChallengeHistoryControllerTest {
     ) = ChallengeHistoryView(
         challengeId = challengeId,
         challengeDate = challengeDate,
-        opponentNickname = opponentNickname,
         myMission = "오늘 운동 1시간 하기",
-        opponentMission = "책 30페이지 읽기",
+        others = listOf(HistoryOtherView(nickname = opponentNickname, mission = "책 30페이지 읽기")),
         bet = "커피 사기",
         myResult = myResult,
     )
@@ -131,13 +131,13 @@ class ChallengeHistoryControllerTest {
             .andExpect(jsonPath("$.data.histories[0].challengeId").value(1001))
             // 🔴 ADR-0010 평문 ISO date — `[2026,8,24]` 배열이 나가면 모바일이 즉시 깨진다.
             .andExpect(jsonPath("$.data.histories[0].challengeDate").value("2026-08-24"))
-            .andExpect(jsonPath("$.data.histories[0].opponentNickname").value("민수"))
+            .andExpect(jsonPath("$.data.histories[0].others[0].nickname").value("민수"))
             .andExpect(jsonPath("$.data.histories[0].myMission").value("오늘 운동 1시간 하기"))
-            .andExpect(jsonPath("$.data.histories[0].opponentMission").value("책 30페이지 읽기"))
+            .andExpect(jsonPath("$.data.histories[0].others[0].mission").value("책 30페이지 읽기"))
             .andExpect(jsonPath("$.data.histories[0].bet").value("커피 사기"))
             .andExpect(jsonPath("$.data.histories[0].myResult").value("WIN"))
             // 탈퇴자도 닉네임이 non-null 이다 — 익명화된 값이 그대로 나간다 (mypage T-B2).
-            .andExpect(jsonPath("$.data.histories[1].opponentNickname").value("탈퇴한 사용자"))
+            .andExpect(jsonPath("$.data.histories[1].others[0].nickname").value("탈퇴한 사용자"))
             // 🔴 BOTH_LOSE 는 LOSE 로 접히지 않는다 (`Outcome` KDoc).
             .andExpect(jsonPath("$.data.histories[1].myResult").value("BOTH_LOSE"))
     }

@@ -2,12 +2,12 @@ package com.lwg.challenge.controller.challenge.dto
 
 import com.fasterxml.jackson.annotation.JsonFormat
 import com.lwg.challenge.controller.common.BaseResponse
-import com.lwg.challenge.domain.challenge.ChallengeResult
+import com.lwg.challenge.domain.challenge.ParticipantResponse
+import com.lwg.challenge.domain.challenge.RejectRule
 import com.lwg.challenge.domain.challenge.ChallengeStatus
 import com.lwg.challenge.domain.challenge.Outcome
 import io.swagger.v3.oas.annotations.media.Schema
 import jakarta.validation.constraints.NotNull
-import jakarta.validation.constraints.Positive
 import jakarta.validation.constraints.Size
 import com.lwg.challenge.controller.common.WIRE_DATE
 import com.lwg.challenge.controller.common.WIRE_DATETIME
@@ -32,10 +32,13 @@ import java.time.LocalDateTime
 
 @Schema(description = "챌린지 신청 요청")
 data class CreateChallengeBody(
-    @field:NotNull(message = "상대를 찾을 수 없어요")
-    @field:Positive(message = "상대를 찾을 수 없어요")
-    @field:Schema(example = "42", description = "대결 상대 user id. 본인 불가 + ACCEPTED 친구 관계 필수")
-    val opponentId: Long?,
+    // 개수·중복·본인 포함은 service 가 순서대로 검사한다(계약 §1 에러 표) — 빈 배열·null 도 거기서 같은 문구로 거부된다.
+    @field:Schema(
+        example = "[42, 43]",
+        description = "초대할 친구 user id 1~4개(본인 포함 5명). 순서 = 초대 순(계약서·상세 참가자 순서). " +
+            "전원 신청자와 ACCEPTED 친구여야 한다. group-challenge 에서 단일 opponentId 를 대체했다",
+    )
+    val opponentIds: List<Long?>?,
 
     // trim 후 1자 이상은 service 가 검증한다 (공백만 입력한 경우 @Size 로는 못 잡는다).
     @field:Size(max = 100, message = "미션은 1자 이상 100자 이하로 입력해주세요")
@@ -78,6 +81,14 @@ data class CreateChallengeBody(
     @field:NotNull(message = "서명을 해주세요")
     @field:Schema(example = "{\"v\":1,\"g\":1000,\"s\":[[123,456,130,460]]}", description = "서명 벡터 스트로크 JSON 문자열")
     val signature: String?,
+
+    @field:Schema(
+        example = "CANCEL_ALL",
+        nullable = true,
+        allowableValues = ["CANCEL_ALL", "CONTINUE"],
+        description = "누가 거절하면 (G3). 생략·null = CANCEL_ALL. 초대 1명이면 무엇을 보내도 CANCEL_ALL 로 저장된다",
+    )
+    val rejectRule: String?,
 )
 
 @Schema(description = "챌린지 신청 응답")
@@ -126,7 +137,61 @@ data class ReceivedChallengeItem(
     @field:Schema(example = "2026-07-28 11:11:00", description = "KST 기준. 초 단위로 절삭")
     @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = WIRE_DATETIME)
     val createdAt: LocalDateTime,
+    @field:Schema(description = "도전장을 보낸 사람(신청자) — 이름은 1:1 때 그대로다")
     val opponent: ReceivedChallengeOpponentDto,
+    @field:Schema(example = "3", description = "나 포함, 거절자 제외 인원. 1:1 = 2")
+    val participantCount: Int,
+    @field:Schema(example = "CANCEL_ALL", description = "CANCEL_ALL 이면 앱이 거절 확인 다이얼로그를 띄운다(design §5.1)")
+    val rejectRule: RejectRule,
+    @field:Schema(description = "신청자·나·거절자를 뺀 다른 초대자. 1:1 = []")
+    val members: List<MemberDto>,
+)
+
+@Schema(description = "다른 참가자 한 명과 그 응답")
+data class MemberDto(
+    @field:Schema(example = "43")
+    val userId: Long,
+    @field:Schema(example = "지연")
+    val nickname: String,
+    @field:Schema(nullable = true)
+    val profileImageUrl: String?,
+    @field:Schema(example = "false", description = "신청자인가 — 시작 대기 목록에서 내가 초대받은 쪽이면 맨 앞이 신청자다")
+    val isChallenger: Boolean,
+    @field:Schema(example = "SIGNED", allowableValues = ["SIGNED", "WAITING", "REJECTED"])
+    val response: ParticipantResponse,
+)
+
+// ─── 2-1. GET /api/v1/challenges/waiting (group-challenge 계약 §8) ──
+
+@Schema(description = "시작 대기 목록 응답")
+data class WaitingChallengesResponse(
+    val data: WaitingChallengesData,
+) : BaseResponse()
+
+@Schema(description = "내가 서명한 PENDING(마감 전), id 내림차순. 1:1 보낸 도전장 포함. 없으면 빈 배열")
+data class WaitingChallengesData(
+    val challenges: List<WaitingChallengeItem>,
+)
+
+@Schema(description = "시작 대기 1건")
+data class WaitingChallengeItem(
+    @field:Schema(example = "24")
+    val challengeId: Long,
+    @field:Schema(example = "true", description = "내가 신청자인가")
+    val sentByMe: Boolean,
+    @field:Schema(example = "CONTINUE")
+    val rejectRule: RejectRule,
+    @field:Schema(example = "true", description = "서버 판정 — 상세의 canStartNow 와 같은 값. 앱이 조건을 다시 세우지 않는다")
+    val canStartNow: Boolean,
+    @field:Schema(example = "운동 1시간")
+    val myMission: String,
+    @field:Schema(example = "치킨 사기")
+    val bet: String,
+    @field:Schema(example = "2026-11-21 00:00:00", description = "KST 기준")
+    @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = WIRE_DATETIME)
+    val deadline: LocalDateTime,
+    @field:Schema(description = "나를 뺀 전원(거절자 포함), 신청자 → 초대 순")
+    val members: List<MemberDto>,
 )
 
 /**
@@ -154,7 +219,7 @@ data class ReceivedChallengeOpponentDto(
 @Schema(description = "챌린지 수락 요청")
 data class AcceptChallengeBody(
     @field:Size(max = 100, message = "미션은 1자 이상 100자 이하로 입력해주세요")
-    @field:Schema(example = "책 30페이지 읽기", description = "수락자 본인의 미션. opponent_mission 에 저장된다")
+    @field:Schema(example = "책 30페이지 읽기", description = "수락자 본인의 미션. 내 참가자 행의 mission 에 저장된다")
     val myMission: String?,
 
     /**
@@ -187,6 +252,13 @@ data class ChallengeStatusData(
     val status: ChallengeStatus,
 )
 
+// ─── 4-1. POST /api/v1/challenges/{id}/start (group-challenge 계약 §5) ──
+
+@Schema(description = "지금 시작 응답 — status 는 항상 IN_PROGRESS")
+data class StartChallengeResponse(
+    val data: ChallengeStatusData,
+) : BaseResponse()
+
 // ─── 5. DELETE /api/v1/challenges/{id} ───────────────────────────
 
 /**
@@ -215,7 +287,7 @@ data class CancelChallengeData(
  * **남의 챌린지를 기권시킬 수 있는 문**이 열린다. 그래서 이 파일에 `ForfeitChallengeBody` 가
  * 없는 것이 의도다. 만들지 마라.
  */
-@Schema(description = "기권 응답 — 챌린지가 즉시 종료되고 결과가 확정된다")
+@Schema(description = "기권 응답 — 기권자의 패배가 즉시 확정된다(남은 사람이 1명이면 챌린지도 끝난다)")
 data class ForfeitChallengeResponse(
     val data: ForfeitChallengeData,
 ) : BaseResponse()
@@ -225,31 +297,27 @@ data class ForfeitChallengeData(
     @field:Schema(example = "7")
     val challengeId: Long,
 
-    /** 항상 `COMPLETED`. 기권은 자정 배치를 기다리지 않는다. */
-    @field:Schema(example = "COMPLETED", description = "항상 COMPLETED — 기권은 즉시 확정이다")
+    /** `COMPLETED`(남은 사람 1명 — 1:1 은 항상) 또는 `IN_PROGRESS`(남은 2명 이상이 계속, G4). */
+    @field:Schema(
+        example = "COMPLETED",
+        allowableValues = ["COMPLETED", "IN_PROGRESS"],
+        description = "COMPLETED = 남은 사람 1명이라 끝났다(1:1 은 항상). IN_PROGRESS = 남은 2명 이상이 계속한다",
+    )
     val status: ChallengeStatus,
 
-    /**
-     * 판정 결과. **역할 기준**이다 — 기권자가 challenger 면 `OPPONENT_WIN`, opponent 면
-     * `CHALLENGER_WIN`. 상세(`GET /challenges/{id}`)의 `result` 와 같은 축이다.
-     */
-    @field:Schema(example = "OPPONENT_WIN", description = "역할 기준. 기권자의 반대편이 이긴다")
-    val result: ChallengeResult,
+    // 🔴 역할 기준 `result`(CHALLENGER_WIN 등)는 삭제됐다 — N명에서 정의되지 않는다 (group-challenge 계약 §7).
 
     /**
-     * **요청자(= 기권자) 시점.** 오늘 항상 `LOSE` 다.
+     * **요청자(= 기권자) 시점.** 항상 `LOSE` 다.
      *
-     * 🔴 상수처럼 보이지만 서버가 박아 넣는 값이 아니라 `ChallengeVerdict.outcomeFor` 를
-     * 실제로 태운 결과다. 빼면 앱이 `result` 를 역할로 뒤집거나 *"기권했으니 졌다"* 를
-     * 앱 안에 심어야 하고, 그게 `challenge-result` 가 `myResult` 를 신설하며 막았던 사본이다.
+     * 🔴 상수처럼 보이지만 서버가 박아 넣는 값이 아니라 판정 함수(`ChallengeVerdict.decideAll`)를 실제로
+     * 태운 결과다.
      */
     @field:Schema(example = "LOSE", description = "요청자 시점. 기권자가 부르는 API 라 항상 LOSE")
     val myResult: Outcome,
 
-    /**
-     * 확정 시각. **기권 시각이기도 하다** — 기권은 즉시 `COMPLETED` 라 별도 컬럼이 없다(V12).
-     */
-    @field:Schema(example = "2026-09-05 14:23:11", description = "KST 기준. 기권 시각과 같다")
+    /** 확정 시각. `COMPLETED` 일 때만 — 1:1 에서는 기권 시각이기도 하다(V12). */
+    @field:Schema(example = "2026-09-05 14:23:11", nullable = true, description = "KST 기준. COMPLETED 일 때만 non-null")
     @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = WIRE_DATETIME)
-    val completedAt: LocalDateTime,
+    val completedAt: LocalDateTime?,
 )

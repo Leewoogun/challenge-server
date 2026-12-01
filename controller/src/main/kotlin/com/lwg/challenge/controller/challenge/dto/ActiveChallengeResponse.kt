@@ -40,7 +40,7 @@ data class ActiveChallengeDto(
     /**
      * 내 시점 결과 — `WIN` / `LOSE` / `DRAW` / `BOTH_LOSE`. `IN_PROGRESS` 면 null (키는 항상 존재).
      *
-     * 🔴 [me]·[opponent] 와 같은 **"내 시점" 축**이다. 역할 기준 판정을 앱이 뒤집으려면
+     * 🔴 [me]·[others] 와 같은 **"내 시점" 축**이다. 역할 기준 판정을 앱이 뒤집으려면
      *    *내가 challenger 인지* 알아야 하는데 **이 응답에는 그 정보가 없다**. 그래서 서버가 뒤집어 준다.
      *    역할 기준 `result` 는 같은 이유로 해석할 수 없어 내려주지 않는다.
      * 🔴 판정은 한 사람의 속성이 아니라 챌린지의 결과라 `me` 안이 아닌 최상위에 둔다.
@@ -58,7 +58,8 @@ data class ActiveChallengeDto(
     @field:Schema(example = "커피 사기")
     val bet: String,
     val me: ActiveChallengeMeDto,
-    val opponent: ActiveChallengeOpponentDto,
+    @field:Schema(description = "서명한 나머지 전원, 신청자 → 초대 순. 1:1 도 같은 모양(원소 1개) — group-challenge 계약 §10")
+    val others: List<ActiveChallengeOtherDto>,
 )
 
 /** 카드의 "나" 칸. 홈 카드는 내 닉네임을 쓰지 않아 nickname 은 없다. */
@@ -70,12 +71,18 @@ data class ActiveChallengeMeDto(
     val verificationStatus: VerificationStatus,
 )
 
-@Schema(description = "홈 카드의 상대 쪽 값")
-data class ActiveChallengeOpponentDto(
+@Schema(description = "홈 카드의 다른 당사자 한 명")
+data class ActiveChallengeOtherDto(
+    @field:Schema(example = "42")
+    val userId: Long,
     @field:Schema(example = "민수")
     val nickname: String,
+    @field:Schema(nullable = true, description = "카카오 프로필이 없으면 null — 3명+ 카드 미니 아바타 스택용 (design §5.3)")
+    val profileImageUrl: String?,
     @field:Schema(example = "책 30페이지 읽기")
     val mission: String,
     @field:Schema(example = "VERIFIED")
     val verificationStatus: VerificationStatus,
+    @field:Schema(example = "false", description = "기권했는가 — 진행 중 그룹에서 미니 아바타를 흐리게 그린다")
+    val forfeited: Boolean,
 )

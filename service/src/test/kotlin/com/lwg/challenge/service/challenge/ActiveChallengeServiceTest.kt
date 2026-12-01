@@ -1,12 +1,13 @@
 package com.lwg.challenge.service.challenge
 
+import com.lwg.challenge.domain.challenge.opponentId
 import com.lwg.challenge.core.time.KstTime
 import com.lwg.challenge.domain.challenge.Challenge
+import com.lwg.challenge.domain.challenge.oneOnOne
 import com.lwg.challenge.domain.challenge.ChallengeRepository
-import com.lwg.challenge.domain.challenge.ChallengeResult
+import com.lwg.challenge.domain.challenge.PairResult
 import com.lwg.challenge.domain.challenge.ChallengeStatus
 import com.lwg.challenge.domain.challenge.Outcome
-import com.lwg.challenge.domain.challenge.ReceivedChallenge
 import com.lwg.challenge.domain.user.User
 import com.lwg.challenge.domain.user.UserRepository
 import com.lwg.challenge.domain.user.UserStatus
@@ -83,7 +84,7 @@ class ActiveChallengeServiceTest {
                 challengerId = me,
                 deadline = now.minusDays(5),
                 completedAt = now.minusDays(5),
-                result = ChallengeResult.CHALLENGER_WIN,
+                result = PairResult.CHALLENGER_WIN,
             ),
         )
 
@@ -137,15 +138,13 @@ class ActiveChallengeServiceTest {
                 challengerId = me,
                 deadline = now.minusDays(1),
                 completedAt = now.minusDays(1),
-                result = ChallengeResult.CHALLENGER_WIN,
+                result = PairResult.CHALLENGER_WIN,
             ),
         )
 
         val view = service.getActiveChallenges(me).single()
 
-        // 역할 기준 원본은 그대로 살아 있고(앱이 "양쪽 다 패배" 같은 걸 그릴 근거),
-        // myResult 만 내 시점으로 뒤집힌다.
-        assertEquals(ChallengeResult.CHALLENGER_WIN, view.result)
+        // myResult 는 내 시점이다. (역할 기준 원본 `result` 는 DTO 로 나간 적이 없고 group-challenge 에서 view 에서도 사라졌다.)
         assertEquals(Outcome.WIN, view.myResult)
     }
 
@@ -159,13 +158,12 @@ class ActiveChallengeServiceTest {
                 challengerId = other,
                 deadline = now.minusDays(1),
                 completedAt = now.minusDays(1),
-                result = ChallengeResult.CHALLENGER_WIN,
+                result = PairResult.CHALLENGER_WIN,
             ),
         )
 
         val view = service.getActiveChallenges(me).single()
 
-        assertEquals(ChallengeResult.CHALLENGER_WIN, view.result)
         assertEquals(Outcome.LOSE, view.myResult)
     }
 
@@ -179,7 +177,7 @@ class ActiveChallengeServiceTest {
                 challengerId = me,
                 deadline = now.minusDays(2),
                 completedAt = now.minusDays(2),
-                result = ChallengeResult.BOTH_LOSE,
+                result = PairResult.BOTH_LOSE,
             ),
         )
 
@@ -188,19 +186,15 @@ class ActiveChallengeServiceTest {
 
         assertEquals(Outcome.BOTH_LOSE, mine.myResult)
         assertEquals(Outcome.BOTH_LOSE, theirs.myResult)
-        // 원본(역할 기준)도 양쪽 다 BOTH_LOSE 그대로다 — 두 축이 여기서만 값이 겹친다.
-        assertEquals(ChallengeResult.BOTH_LOSE, mine.result)
-        assertEquals(ChallengeResult.BOTH_LOSE, theirs.result)
     }
 
     @Test
-    fun `진행 중이면 result 와 myResult 가 둘 다 null 이다`() {
+    fun `진행 중이면 myResult 가 null 이다`() {
         challenges.put(inProgress(id = 50L, challengerId = me, deadline = now.plusDays(1)))
 
         val view = service.getActiveChallenges(me).single()
 
-        assertNull(view.result, "판정 전에 결과가 있으면 카드가 결과 표시로 잘못 갈아탄다")
-        assertNull(view.myResult)
+        assertNull(view.myResult, "판정 전에 결과가 있으면 카드가 결과 표시로 잘못 갈아탄다")
     }
 
     // ─── 4. 기존 매핑이 결과 카드에서도 유지된다 ──────────────────
@@ -215,7 +209,7 @@ class ActiveChallengeServiceTest {
                 challengerId = other,
                 deadline = now.minusDays(1),
                 completedAt = now.minusDays(1),
-                result = ChallengeResult.CHALLENGER_WIN,
+                result = PairResult.CHALLENGER_WIN,
             ),
         )
         verifications.put(verification(60L, other, VerificationStatus.VERIFIED))
@@ -225,10 +219,23 @@ class ActiveChallengeServiceTest {
 
         // 내가 opponent 이므로 미션이 뒤집혀 채워진다 (기존 동작 — 결과 카드에서도 그대로다).
         assertEquals("상대 미션", view.myMission)
-        assertEquals("챌린저 미션", view.opponentMission)
-        assertEquals("민수", view.opponentNickname)
+        val opponent = view.others.single()
+        assertEquals("챌린저 미션", opponent.mission)
+        assertEquals("민수", opponent.nickname)
         assertEquals(VerificationStatus.FAILED, view.myVerificationStatus)
-        assertEquals(VerificationStatus.VERIFIED, view.opponentVerificationStatus)
+        assertEquals(VerificationStatus.VERIFIED, opponent.verificationStatus)
+    }
+
+    /** 3명+ 카드의 미니 아바타 스택(design §5.3) — 다른 당사자의 프로필이 그대로, 없으면 null 로 나간다. */
+    @Test
+    fun `others 에 다른 당사자의 프로필 이미지가 실린다`() {
+        users.put(user(other, "민수").copy(profileImageUrl = "https://cdn/u/$other.jpg"))
+        challenges.put(inProgress(id = 70L, challengerId = me, deadline = now.plusDays(1)))
+
+        assertEquals("https://cdn/u/$other.jpg", service.getActiveChallenges(me).single().others.single().profileImageUrl)
+
+        users.put(user(other, "민수"))
+        assertEquals(null, service.getActiveChallenges(me).single().others.single().profileImageUrl)
     }
 
     // ─── fixtures ────────────────────────────────────────────────
@@ -252,9 +259,9 @@ class ActiveChallengeServiceTest {
         challengerId: Long,
         deadline: LocalDateTime,
         status: ChallengeStatus,
-        result: ChallengeResult?,
+        result: PairResult?,
         completedAt: LocalDateTime?,
-    ) = Challenge(
+    ) = oneOnOne(
         id = id,
         challengerId = challengerId,
         opponentId = if (challengerId == me) other else me,
@@ -278,7 +285,7 @@ class ActiveChallengeServiceTest {
         challengerId: Long,
         deadline: LocalDateTime,
         completedAt: LocalDateTime,
-        result: ChallengeResult,
+        result: PairResult,
     ) = challenge(id, challengerId, deadline, ChallengeStatus.COMPLETED, result, completedAt)
 
     private fun verification(challengeId: Long, userId: Long, status: VerificationStatus) = Verification(
@@ -337,7 +344,8 @@ class ActiveChallengeServiceTest {
 
         override fun findEarliestArchivedDate(userId: Long): LocalDate? = null
 
-        override fun findReceivedPending(opponentId: Long, now: LocalDateTime): List<ReceivedChallenge> = emptyList()
+        override fun findReceivedPending(opponentId: Long, now: LocalDateTime): List<Challenge> = emptyList()
+        override fun findWaitingByUser(userId: Long, now: LocalDateTime): List<Challenge> = emptyList()
 
         /** 알림 목록의 `referencePending` 전용 — 홈 목록 경로는 부르지 않는다. */
         override fun findPendingReceivedIdsIn(

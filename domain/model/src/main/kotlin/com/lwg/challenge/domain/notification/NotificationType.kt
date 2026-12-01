@@ -25,10 +25,11 @@ package com.lwg.challenge.domain.notification
  *
  * | 타입 | 수신자 | 트리거 | 상태 |
  * |---|---|---|---|
- * | [CHALLENGE_REQUEST] | 상대 | `POST /challenges` | push-fcm 범위 |
- * | [CHALLENGE_ACCEPTED] | 신청자 | `POST /challenges/{id}/accept` | push-fcm 범위 (신규) |
- * | [CHALLENGE_REJECTED] | 신청자 | `POST /challenges/{id}/reject` | push-fcm 범위 (신규) |
- * | [CHALLENGE_FORFEITED] | **이긴 쪽** | `POST /challenges/{id}/forfeit` | challenge-forfeit (신규) |
+ * | [CHALLENGE_REQUEST] | 상대 (그룹: 초대받은 각자) | `POST /challenges` | push-fcm 범위 |
+ * | [CHALLENGE_ACCEPTED] | 신청자 (그룹: 행동한 사람·거절자 뺀 전원, G11) | `POST /challenges/{id}/accept` | push-fcm 범위 (신규) |
+ * | [CHALLENGE_REJECTED] | 신청자 (그룹: 〃) | `POST /challenges/{id}/reject` | push-fcm 범위 (신규) |
+ * | [CHALLENGE_FORFEITED] | **이긴 쪽** (그룹: 기권자 뺀 서명자 전원) | `POST /challenges/{id}/forfeit` | challenge-forfeit (신규) |
+ * | [CHALLENGE_STARTED] | 서명한 다른 참가자 + 응답 안 해 빠진 사람 | `POST /challenges/{id}/start` | group-challenge (신규) |
  * | [REMIND] | 양측 | 마감 1시간 전 배치 | 인증 feature 대기 |
  * | [OPPONENT_VERIFIED] | 상대 | 인증 제출 | 인증 feature 대기 |
  * | [RESULT] | 양측 | 자정 판정 배치 | 판정 feature 대기 |
@@ -54,6 +55,12 @@ enum class NotificationType {
      * (가리키는 챌린지가 `COMPLETED` 라 `referencePending = false` — notification-list 2차 규칙).
      */
     CHALLENGE_FORFEITED,
+
+    /**
+     * 신청자가 "지금 시작"(G9)을 눌러 챌린지가 시작됐다 (group-challenge). 수신자 = 서명한 다른 참가자 +
+     * 응답하지 않아 빠진 사람(문구가 갈린다 — `NotificationMessages`). 3명 이상 `CONTINUE` 에서만 생긴다.
+     */
+    CHALLENGE_STARTED,
 
     /** 마감이 임박했다. 수신자 = 양측. 인증 feature 에서 발송이 붙는다. */
     REMIND,

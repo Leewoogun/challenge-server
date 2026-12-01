@@ -3,8 +3,9 @@ package com.lwg.challenge.challenge
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.lwg.challenge.core.auth.JwtTokenProvider
 import com.lwg.challenge.domain.challenge.Challenge
+import com.lwg.challenge.domain.challenge.oneOnOne
 import com.lwg.challenge.domain.challenge.ChallengeRepository
-import com.lwg.challenge.domain.challenge.ChallengeResult
+import com.lwg.challenge.domain.challenge.PairResult
 import com.lwg.challenge.domain.challenge.ChallengeStatus
 import com.lwg.challenge.domain.common.ResponseCode
 import com.lwg.challenge.domain.user.UserStatus
@@ -156,12 +157,12 @@ class ActiveChallengeApiIntegrationTest {
         betContent: String,
         deadline: LocalDateTime,
         status: ChallengeStatus,
-        result: ChallengeResult? = null,
+        result: PairResult? = null,
         completedAt: LocalDateTime? = null,
     ): Challenge {
         val now = LocalDateTime.now()
         return challengeDomainRepository.save(
-            Challenge(
+            oneOnOne(
                 id = null,
                 challengerId = challengerId,
                 opponentId = opponentId,
@@ -263,7 +264,7 @@ class ActiveChallengeApiIntegrationTest {
             betContent = "이미 보상 받음",
             deadline = LocalDateTime.of(2026, 4, 1, 0, 0, 0),
             status = ChallengeStatus.COMPLETED,
-            result = ChallengeResult.CHALLENGER_WIN,
+            result = PairResult.CHALLENGER_WIN,
             completedAt = LocalDateTime.now().minusDays(365),
         )
 
@@ -286,18 +287,18 @@ class ActiveChallengeApiIntegrationTest {
             .andExpect(jsonPath("$.data.activeChallenges.length()").value(2))
             .andExpect(jsonPath("$.data.activeChallenges[0].challengeId").value(cA.id!!))
             .andExpect(jsonPath("$.data.activeChallenges[0].me.mission").value("오늘 운동 1시간 하기"))
-            .andExpect(jsonPath("$.data.activeChallenges[0].opponent.nickname").value("민수"))
-            .andExpect(jsonPath("$.data.activeChallenges[0].opponent.mission").value("책 30페이지 읽기"))
+            .andExpect(jsonPath("$.data.activeChallenges[0].others[0].nickname").value("민수"))
+            .andExpect(jsonPath("$.data.activeChallenges[0].others[0].mission").value("책 30페이지 읽기"))
             .andExpect(jsonPath("$.data.activeChallenges[0].me.verificationStatus").value("PENDING"))
-            .andExpect(jsonPath("$.data.activeChallenges[0].opponent.verificationStatus").value("VERIFIED"))
+            .andExpect(jsonPath("$.data.activeChallenges[0].others[0].verificationStatus").value("VERIFIED"))
             .andExpect(jsonPath("$.data.activeChallenges[0].bet").value("커피 사기"))
             .andExpect(jsonPath("$.data.activeChallenges[0].deadline").value("2026-05-30 00:00:00"))
             .andExpect(jsonPath("$.data.activeChallenges[1].challengeId").value(cB.id!!))
             .andExpect(jsonPath("$.data.activeChallenges[1].me.mission").value("물 2L 마시기"))
-            .andExpect(jsonPath("$.data.activeChallenges[1].opponent.nickname").value("지연"))
-            .andExpect(jsonPath("$.data.activeChallenges[1].opponent.mission").value("스트레칭 20분"))
+            .andExpect(jsonPath("$.data.activeChallenges[1].others[0].nickname").value("지연"))
+            .andExpect(jsonPath("$.data.activeChallenges[1].others[0].mission").value("스트레칭 20분"))
             .andExpect(jsonPath("$.data.activeChallenges[1].me.verificationStatus").value("PENDING"))
-            .andExpect(jsonPath("$.data.activeChallenges[1].opponent.verificationStatus").value("PENDING"))
+            .andExpect(jsonPath("$.data.activeChallenges[1].others[0].verificationStatus").value("PENDING"))
             .andExpect(jsonPath("$.data.activeChallenges[1].bet").value("저녁 사기"))
             .andExpect(jsonPath("$.data.activeChallenges[1].deadline").value("2026-06-05 00:00:00"))
     }

@@ -2,6 +2,7 @@ package com.lwg.challenge.service.verification
 
 import com.lwg.challenge.core.time.KstTime
 import com.lwg.challenge.domain.challenge.Challenge
+import com.lwg.challenge.domain.challenge.oneOnOne
 import com.lwg.challenge.domain.challenge.ChallengeStatus
 import com.lwg.challenge.domain.photo.PhotoStorage
 import com.lwg.challenge.domain.verification.MissionVerdict
@@ -270,7 +271,7 @@ class MissionVerificationRunnerTest {
         deadline: LocalDateTime = now.minusMinutes(5),
     ) {
         challenges.put(
-            Challenge(
+            oneOnOne(
                 id = challengeId,
                 challengerId = CHALLENGER,
                 opponentId = OPPONENT,

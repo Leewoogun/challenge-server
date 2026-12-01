@@ -11,6 +11,7 @@ package com.lwg.challenge.domain.notification
  * | `CHALLENGE_ACCEPTED` / `CHALLENGE_REJECTED` | 🟡 **초안값** — 디자인 확인 후 바뀔 수 있다 |
  * | `OPPONENT_VERIFIED` | 🟡 **초안값 (2026-08-14 추가)** — challenge-verification T-B4 |
  * | `CHALLENGE_FORFEITED` | 🟡 **초안값 (2026-09-05 추가)** — challenge-forfeit T-B4 |
+ * | 그룹 변형([GroupNotice]) · `CHALLENGE_STARTED` | 🟡 **초안값 (2026-11-18 추가)** — group-challenge 계약 §15. 2명 문구는 그대로다 |
  *
  * ⚠️ **지금 네 종의 톤이 갈려 있다. 단 갈린 축은 `title` 이지 존댓말/반말이 아니다.**
  * `body` 는 **넷 다 합니다체**다 (`~하시렵니까?` / `~수락했습니다` / `~도망쳤습니다` / `~올렸습니다`).
@@ -67,7 +68,57 @@ object NotificationMessages {
      * @return 이번 범위 밖 타입이면 null — **발송하지 않는다.** 빈 문자열이나 임시 문구를 만들어
      *         내보내면 사용자에게 깨진 알림이 가므로, 문구가 없으면 아예 보내지 않는 쪽이 맞다.
      */
-    fun of(type: NotificationType, actorNickname: String): Message? = when (type) {
+    /**
+     * 그룹(3명 이상) 챌린지의 문구 변형 (group-challenge 계약 §15). **null = 2명 문구**(현행 바이트 그대로).
+     *
+     * 타입은 그대로 두고 문구만 가르는 이유: 앱의 푸시 매핑·딥링크가 타입 단위라 타입을 늘리면 앱 배선이 같이
+     * 늘어난다. 새 타입은 행동 자체가 새로운 "지금 시작"([NotificationType.CHALLENGE_STARTED]) 하나뿐이다.
+     */
+    sealed interface GroupNotice {
+        /** [NotificationType.CHALLENGE_REQUEST] — [size] = 나 포함 인원. */
+        data class Invited(val size: Int) : GroupNotice
+
+        /** [NotificationType.CHALLENGE_ACCEPTED] — 서명했고 아직 대기자가 있다. */
+        data object SignedWaiting : GroupNotice
+
+        /** [NotificationType.CHALLENGE_ACCEPTED] / [NotificationType.CHALLENGE_REJECTED] — 이 응답으로 [size] 명이 시작했다. */
+        data class ResponseStarted(val size: Int) : GroupNotice
+
+        /** [NotificationType.CHALLENGE_REJECTED] — `CANCEL_ALL` 이라 이 거절로 파기됐다. */
+        data object RejectedCanceled : GroupNotice
+
+        /** [NotificationType.CHALLENGE_STARTED] — 받는 사람은 [size] 명 안에 든다. */
+        data class StartedJoined(val size: Int) : GroupNotice
+
+        /** [NotificationType.CHALLENGE_STARTED] — 받는 사람은 응답하지 않아 빠졌다. */
+        data object StartedExcluded : GroupNotice
+    }
+
+    /**
+     * @param group 그룹 변형. null 이면 2명 문구. 타입과 맞지 않는 변형은 호출부 버그라 던진다.
+     */
+    fun of(type: NotificationType, actorNickname: String, group: GroupNotice?): Message? =
+        if (group == null) ofPair(type, actorNickname) else ofGroup(type, actorNickname, group)
+
+    private fun ofGroup(type: NotificationType, actor: String, group: GroupNotice): Message = when {
+        type == NotificationType.CHALLENGE_REQUEST && group is GroupNotice.Invited ->
+            Message(title = "영혼의 맹세", body = "${actor}님이 ${group.size}명의 계약에 초대했습니다")
+        type == NotificationType.CHALLENGE_ACCEPTED && group == GroupNotice.SignedWaiting ->
+            Message(title = "서명 도착", body = "${actor}님이 서명했습니다")
+        type == NotificationType.CHALLENGE_ACCEPTED && group is GroupNotice.ResponseStarted ->
+            Message(title = "계약 완료.", body = "${actor}님이 서명해 ${group.size}명의 맹세가 시작됐습니다")
+        type == NotificationType.CHALLENGE_REJECTED && group == GroupNotice.RejectedCanceled ->
+            Message(title = "ㅠㅠ", body = "${actor}님이 도망쳐 맹세가 깨졌습니다")
+        type == NotificationType.CHALLENGE_REJECTED && group is GroupNotice.ResponseStarted ->
+            Message(title = "계약 완료.", body = "${actor}님이 빠지고 ${group.size}명의 맹세가 시작됐습니다")
+        type == NotificationType.CHALLENGE_STARTED && group is GroupNotice.StartedJoined ->
+            Message(title = "계약 완료.", body = "${actor}님이 ${group.size}명으로 맹세를 시작했습니다")
+        type == NotificationType.CHALLENGE_STARTED && group == GroupNotice.StartedExcluded ->
+            Message(title = "늦었다.", body = "응답하지 않아 ${actor}님의 맹세에서 빠졌습니다")
+        else -> error("알림 타입과 그룹 변형이 맞지 않는다: $type / $group")
+    }
+
+    private fun ofPair(type: NotificationType, actorNickname: String): Message? = when (type) {
         // ✅ **사용자 확정 (2026-08-07).** 아래 두 종과 톤이 다른 것은 의도다 —
         //    제목이 제품 개념명("영혼의 맹세")이고 본문이 계약 제안이라 격식체를 쓴다.
         //    `soul-oath` 계약서 본문이 격식체인 것과 같은 결이다
@@ -126,6 +177,8 @@ object NotificationMessages {
 
         // 🔴 아래 4종은 선행 feature 가 없어 트리거 자체가 존재하지 않는다.
         // 각 feature 가 붙을 때 문구를 여기에 추가하면 배관은 그대로 재사용된다.
+        // 2명 챌린지에는 "지금 시작" 이 없다 — 이 타입은 항상 [GroupNotice] 와 함께 온다.
+        NotificationType.CHALLENGE_STARTED,
         NotificationType.REMIND,
         NotificationType.RESULT,
         NotificationType.TAUNT,

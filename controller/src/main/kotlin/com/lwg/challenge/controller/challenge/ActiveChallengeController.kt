@@ -3,7 +3,7 @@ package com.lwg.challenge.controller.challenge
 import com.lwg.challenge.controller.challenge.dto.ActiveChallengeDto
 import com.lwg.challenge.controller.challenge.dto.ActiveChallengeListData
 import com.lwg.challenge.controller.challenge.dto.ActiveChallengeMeDto
-import com.lwg.challenge.controller.challenge.dto.ActiveChallengeOpponentDto
+import com.lwg.challenge.controller.challenge.dto.ActiveChallengeOtherDto
 import com.lwg.challenge.controller.challenge.dto.ActiveChallengeResponse
 import com.lwg.challenge.domain.common.exception.UnauthorizedException
 import com.lwg.challenge.service.challenge.ActiveChallengeService
@@ -32,7 +32,7 @@ class ActiveChallengeController(
     @GetMapping("/challenges/active")
     @Operation(
         summary = "홈 목록 조회 (진행 중 + 최근 판정)",
-        description = "현재 사용자가 challenger 또는 opponent 인 IN_PROGRESS 챌린지를 deadline ASC 로 반환하고, " +
+        description = "현재 사용자가 서명한 당사자인 IN_PROGRESS 챌린지(내가 기권한 진행 중 그룹은 제외)를 deadline ASC 로 반환하고, " +
             "그 **뒤에** 최근 판정된 COMPLETED 챌린지를 completed_at DESC 로 이어 붙인다 " +
             "(보관 기간은 `challenge.result.completed-retention-days`). 카드 구분은 `status` 로 한다.",
     )
@@ -70,10 +70,15 @@ class ActiveChallengeController(
             mission = myMission,
             verificationStatus = myVerificationStatus,
         ),
-        opponent = ActiveChallengeOpponentDto(
-            nickname = opponentNickname,
-            mission = opponentMission,
-            verificationStatus = opponentVerificationStatus,
-        ),
+        others = others.map {
+            ActiveChallengeOtherDto(
+                userId = it.userId,
+                nickname = it.nickname,
+                profileImageUrl = it.profileImageUrl,
+                mission = it.mission,
+                verificationStatus = it.verificationStatus,
+                forfeited = it.forfeited,
+            )
+        },
     )
 }

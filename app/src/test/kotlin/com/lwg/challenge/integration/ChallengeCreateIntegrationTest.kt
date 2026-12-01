@@ -1,9 +1,14 @@
 package com.lwg.challenge.integration
 
+import com.lwg.challenge.domain.challenge.opponentId
+import com.lwg.challenge.domain.challenge.opponentMission
+import com.lwg.challenge.domain.challenge.challengerMission
+import com.lwg.challenge.domain.challenge.opponent
 import com.lwg.challenge.core.auth.JwtTokenProvider
 import com.lwg.challenge.core.challenge.KstDeadlineCalculator
 import com.lwg.challenge.core.time.KstTime
 import com.lwg.challenge.domain.challenge.Challenge
+import com.lwg.challenge.domain.challenge.oneOnOne
 import com.lwg.challenge.domain.challenge.ChallengeRepository
 import com.lwg.challenge.domain.challenge.ChallengeStatus
 import com.lwg.challenge.domain.common.ResponseCode
@@ -340,10 +345,10 @@ class ChallengeCreateIntegrationTest {
             .andExpect(jsonPath("$.data.activeChallenges[0].challengeId").value(challengeId))
             // 내가 opponent 이므로 myMission 은 내가 방금 입력한 값.
             .andExpect(jsonPath("$.data.activeChallenges[0].me.mission").value("책 30페이지 읽기"))
-            .andExpect(jsonPath("$.data.activeChallenges[0].opponent.mission").value("운동 1시간"))
-            .andExpect(jsonPath("$.data.activeChallenges[0].opponent.nickname").value("민수"))
+            .andExpect(jsonPath("$.data.activeChallenges[0].others[0].mission").value("운동 1시간"))
+            .andExpect(jsonPath("$.data.activeChallenges[0].others[0].nickname").value("민수"))
             .andExpect(jsonPath("$.data.activeChallenges[0].me.verificationStatus").value("PENDING"))
-            .andExpect(jsonPath("$.data.activeChallenges[0].opponent.verificationStatus").value("PENDING"))
+            .andExpect(jsonPath("$.data.activeChallenges[0].others[0].verificationStatus").value("PENDING"))
 
         mockMvc.perform(
             MockMvcRequestBuilders.get("/api/v1/challenges/received").header("Authorization", "Bearer $token"),
@@ -601,7 +606,7 @@ class ChallengeCreateIntegrationTest {
         mockMvc.perform(
             MockMvcRequestBuilders.post("/api/v1/challenges")
                 .contentType(MediaType.APPLICATION_JSON)
-                .content("""{"opponentId":1,"myMission":"운동","betContent":"커피","challengeDate":"${today()}","signature":$SIGNATURE_FIELD}"""),
+                .content("""{"opponentIds":[1],"myMission":"운동","betContent":"커피","challengeDate":"${today()}","signature":$SIGNATURE_FIELD}"""),
         ).andExpect(jsonPath("$.code").value(ResponseCode.UNAUTHORIZED))
     }
 
@@ -648,7 +653,7 @@ class ChallengeCreateIntegrationTest {
         challengeDate: LocalDate,
         deadline: LocalDateTime,
     ): Challenge = challengeRepository.save(
-        Challenge(
+        oneOnOne(
             id = null,
             challengerId = challengerId,
             opponentId = opponentId,
@@ -688,7 +693,7 @@ class ChallengeCreateIntegrationTest {
             .contentType(MediaType.APPLICATION_JSON)
             .content(
                 """
-                {"opponentId":$opponentId,"myMission":"$mission","betContent":"$bet","challengeDate":"$challengeDate","signature":$SIGNATURE_FIELD}
+                {"opponentIds":[$opponentId],"myMission":"$mission","betContent":"$bet","challengeDate":"$challengeDate","signature":$SIGNATURE_FIELD}
                 """.trimIndent(),
             ),
     )

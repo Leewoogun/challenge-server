@@ -1,8 +1,11 @@
 package com.lwg.challenge.service.challenge
 
+import com.lwg.challenge.domain.challenge.opponentId
+import com.lwg.challenge.domain.challenge.result
 import com.lwg.challenge.core.time.KstTime
 import com.lwg.challenge.domain.challenge.Challenge
-import com.lwg.challenge.domain.challenge.ChallengeResult
+import com.lwg.challenge.domain.challenge.oneOnOne
+import com.lwg.challenge.domain.challenge.PairResult
 import com.lwg.challenge.domain.challenge.ChallengeStatus
 import com.lwg.challenge.domain.verification.Verification
 import com.lwg.challenge.domain.verification.VerificationStatus
@@ -66,7 +69,7 @@ class ChallengeJudgementRunnerTest {
         challengerId: Long = id * 10,
         opponentId: Long = id * 10 + 1,
     ): Challenge {
-        val challenge = Challenge(
+        val challenge = oneOnOne(
             id = id,
             challengerId = challengerId,
             opponentId = opponentId,
@@ -144,7 +147,7 @@ class ChallengeJudgementRunnerTest {
         assertEquals(1, result.judged)
         assertEquals(2, result.aiRejected, "인증 2건이 반려돼야 한다 — 챌린지 수가 아니다")
         assertEquals(
-            ChallengeResult.BOTH_LOSE,
+            PairResult.BOTH_LOSE,
             challenges.all().single { it.id == 1L }.result,
             "검증이 판정 뒤에 돌았다면 둘 다 VERIFIED 로 읽혀 DRAW 가 나온다",
         )
@@ -162,7 +165,7 @@ class ChallengeJudgementRunnerTest {
 
         assertEquals(1, result.judged)
         assertEquals(0, result.aiRejected)
-        assertEquals(ChallengeResult.DRAW, challenges.all().single { it.id == 1L }.result)
+        assertEquals(PairResult.DRAW, challenges.all().single { it.id == 1L }.result)
     }
 
     // ─── 🔴 소급 판정 (계약 §3.2) ───────────────────────────────
@@ -294,7 +297,7 @@ class ChallengeJudgementRunnerTest {
 
         runner.run()
 
-        assertEquals(ChallengeResult.OPPONENT_WIN, challenges.all().single { it.id == 1L }.result)
+        assertEquals(PairResult.OPPONENT_WIN, challenges.all().single { it.id == 1L }.result)
     }
 
     // ─── 대상이 없을 때 / 멱등 ──────────────────────────────────

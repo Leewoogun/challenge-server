@@ -11,15 +11,14 @@ import java.time.LocalDateTime
 /**
  * `challenge_participants` 테이블 JPA 매핑 (V15, group-challenge-schema).
  *
- * 참가자 1명 = 1행. 1:1 챌린지는 [ROLE_CHALLENGER] 1행 + [ROLE_OPPONENT] 1행이다.
+ * 참가자 1명 = 1행. 1:1 챌린지는 [ROLE_CHALLENGER] 1행 + [ROLE_OPPONENT] 1행이고,
+ * 그룹은 [ROLE_CHALLENGER] 1행 + [ROLE_OPPONENT] 2~4행이다. **행 id 순서 = 초대 순서**(신청자가 먼저 INSERT 된다).
  *
- * ## 🔴 컬럼마다 쓰는 저장소가 다르다
+ * ## 쓰는 저장소는 `ChallengeRepositoryImpl` 하나다 (group-challenge)
  *
- * - `mission` / `outcome` / `forfeited` — `ChallengeRepositoryImpl` (챌린지 저장)
- * - `signature_data` / `signed_at` — `ContractRepositoryImpl` (계약서 저장)
- *
- * 둘 다 **영속 상태의 행을 읽어 자기 컬럼만** 바꾼다. 분리된 엔티티를 merge 하면 남의 컬럼을
- * 옛 값으로 덮는다.
+ * ①에서는 서명 두 컬럼을 `ContractRepositoryImpl` 이 따로 썼다. 같은 행을 두 저장소가 나눠 쓰면 분리된 엔티티
+ * merge 로 남의 컬럼을 옛 값으로 덮을 수 있어 조심해야 했는데, 서명이 도메인 `Participant` 로 옮겨 오면서
+ * 그 구조 자체가 없어졌다.
  *
  * `challenges` 와 association 매핑을 두지 않는다 — `ChallengeEntity` 가 users 를 Long 으로만 드는 것과
  * 같은 선택이다.
@@ -59,6 +58,10 @@ class ChallengeParticipantEntity(
 
     @Column(name = "forfeited", nullable = false)
     var forfeited: Boolean = false,
+
+    /** 거절했거나 "지금 시작"으로 빠졌다 (V16). `signedAt` 과 동시에 참일 수 없다(CHECK). */
+    @Column(name = "rejected", nullable = false)
+    var rejected: Boolean = false,
 ) {
     companion object {
         const val ROLE_CHALLENGER = "CHALLENGER"

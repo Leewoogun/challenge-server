@@ -33,27 +33,7 @@ data class SubmitVerificationData(
     val verifiedAt: LocalDateTime?,
 )
 
-// ─── §4 조회 ─────────────────────────────────────────────────────
-
-@Schema(description = "양측 인증 상태 + 사진 경로")
-data class ChallengeVerificationsResponse(
-    val data: ChallengeVerificationsData,
-) : BaseResponse()
-
-/**
- * **요청자 기준(`me`/`opponent`)** 으로 준다 — `GET /challenges/{id}` 와 같은 시점이라
- * 두 응답을 상세 화면에서 합칠 때 뒤집기 계산이 없다.
- *
- * 🔴 `photoUrl` 의 `{party}` 조각(`/photos/challenger`)은 **역할 기준 그대로**다. 앱은 이 경로를
- *    열기만 하고 해석하지 않으므로 `me` 칸에 `/photos/opponent` 가 들어 있어도 정상이다.
- */
-@Schema(description = "챌린지 인증 현황")
-data class ChallengeVerificationsData(
-    @field:Schema(example = "7")
-    val challengeId: Long,
-    val me: PartyVerificationDto,
-    val opponent: PartyVerificationDto,
-)
+// ─── §4 조회 — 상세 participants[].verification 의 모양 (group-challenge 에서 인증 현황 API 삭제) ──
 
 @Schema(description = "한 사람의 인증 상태")
 data class PartyVerificationDto(
@@ -70,7 +50,7 @@ data class PartyVerificationDto(
      * 🔴 **상대 경로**라 앱이 자기 baseUrl 에 붙여 쓴다 — 서버는 앱이 자신을 부르는 host
      * (에뮬레이터 `10.0.2.2` / 시뮬레이터 `localhost`)를 알 필요가 없다.
      */
-    @field:Schema(nullable = true, example = "/api/v1/challenges/7/photos/challenger")
+    @field:Schema(nullable = true, example = "/api/v1/challenges/7/photos/42")
     val photoUrl: String?,
 
     @field:Schema(nullable = true, example = "2026-08-14 15:32:10", description = "KST 기준")

@@ -3,11 +3,12 @@ package com.lwg.challenge.service.verification
 import com.lwg.challenge.domain.challenge.Challenge
 import com.lwg.challenge.domain.challenge.ChallengeRepository
 import com.lwg.challenge.domain.challenge.ChallengeStatus
+import com.lwg.challenge.domain.challenge.ParticipantResponse
 import com.lwg.challenge.domain.common.exception.OneButtonDialogException
 import com.lwg.challenge.domain.common.exception.SnackbarException
 import com.lwg.challenge.domain.notification.NotificationType
 import com.lwg.challenge.domain.photo.PhotoStorage
-import com.lwg.challenge.domain.user.UserRepository
+import com.lwg.challenge.domain.user.User
 import com.lwg.challenge.domain.user.UserStatus
 import com.lwg.challenge.domain.verification.Verification
 import com.lwg.challenge.domain.verification.VerificationRepository
@@ -67,11 +68,6 @@ import java.time.LocalDateTime
 class VerificationService(
     private val challengeRepository: ChallengeRepository,
     private val verificationRepository: VerificationRepository,
-    /**
-     * [getVerifications] 가 양측의 `status` 를 봐야 하기 때문에 있다 — `photoDeleted` 판정에만
-     * 쓰인다. 제출·사진 읽기 경로는 이 저장소를 건드리지 않는다.
-     */
-    private val userRepository: UserRepository,
     private val photoStorage: PhotoStorage,
     /** 제출의 **트랜잭션 경계**. 별도 빈인 이유는 그 클래스 KDoc 참조 (self-invocation 함정). */
     private val submitWorker: VerificationSubmitTransactionalWorker,
@@ -158,65 +154,35 @@ class VerificationService(
             }
     }
 
-    // ─── 2. 조회 (T-B3) ──────────────────────────────────────────
+    // ─── 2. 조회 (T-B3 → group-challenge: 상세에 합쳐졌다) ─────────
 
     /**
-     * 양측 인증 상태 + **만료 없는 사진 경로** (계약 §4).
+     * 참가자별 인증 상태 + **만료 없는 사진 경로**. **인증 행이 있는 참가자만** 키로 든다(= 시작된 챌린지의 서명자).
      *
-     * 🔴 **경로는 당사자 검사를 통과한 사람에게만 내려간다** (ADR-0011 §4). 다만 진짜 방어는
-     * 경로를 숨기는 것이 아니라 [readPhoto] 의 요청 시점 검사다 — 경로는 추측 가능한 고정
-     * 형태이고, 제3자가 알아내도 사진을 열 수 없다.
+     * 🔴 권한 검사를 하지 않는다 — 부르는 쪽(`ChallengeDetailService`)이 당사자 검사를 이미 끝낸 뒤에만 부른다.
+     * 경로는 그 검사를 통과한 사람에게만 내려간다(ADR-0011 §4). 진짜 방어는 [readPhoto] 의 요청 시점 검사다.
      *
-     * **요청자 기준(`me`/`opponent`)으로 뒤집어** 준다 — `ChallengeDetailService` 와 같은 시점이라
-     * 상세 화면에서 두 응답을 합칠 때 앱이 뒤집기 계산을 하지 않는다.
+     * group-challenge 이전에는 `GET /challenges/{id}/verifications` 가 `me`/`opponent` 두 칸으로 따로 냈고, 앱이
+     * 상세와 합쳤다. N명에서 그 합치기는 userId 조인 규칙이 되므로 상세 응답 하나로 합쳤다(계약 §6).
      *
      * `IN_PROGRESS` 를 요구하지 않는다. 챌린지가 끝난 뒤에도 *"그때 뭘 올렸는지"* 는 보여야 한다.
-     * row 가 없으면(수락 전) 양쪽 다 `PENDING` 으로 나간다 — `Verification` KDoc 의
-     * *"row 자체가 없으면 PENDING 으로 간주"* 와 같은 규칙이다.
      *
-     * ## 🔴 쿼리가 2개에서 3개로 늘었다 — `photoDeleted` 때문이다 (mypage T-B1 부록)
-     *
-     * 양측 `users` 를 한 번에 조회한다. [PartyVerificationView.photoDeleted] 를 판정하려면
-     * 그 party 가 탈퇴했는지를 알아야 하는데, 그 정보는 `verifications` 에 없다.
-     * **새로운 패턴은 아니다** — `ChallengeDetailService.getDetail` 이 이미 같은 자리에서
-     * `findAllByIds(setOf(challengerId, opponentId))` 를 하고 있다. 두 응답이 상세 화면에서
-     * 합쳐지므로 조회 모양이 같은 편이 낫다.
+     * @param owners 참가자의 사용자 행. [PartyVerificationView.photoDeleted] 판정(탈퇴 여부)에만 쓴다 — 상세가
+     *   이미 조회한 것을 받는다.
      */
     @Transactional(readOnly = true)
-    fun getVerifications(me: Long, challengeId: Long): VerificationsView {
-        val challenge = challengeRepository.loadAsParticipant(challengeId, me)
-        val byUser = verificationRepository.findAllByChallengeIds(listOf(challengeId))
-            .associateBy { it.userId }
-        val users = userRepository.findAllByIds(setOf(challenge.challengerId, challenge.opponentId))
-
-        val challengerView = view(
-            challengeId = challengeId,
-            party = VerificationParty.CHALLENGER,
-            userId = challenge.challengerId,
-            verification = byUser[challenge.challengerId],
-            ownerStatus = users[challenge.challengerId]?.status,
-        )
-        val opponentView = view(
-            challengeId = challengeId,
-            party = VerificationParty.OPPONENT,
-            userId = challenge.opponentId,
-            verification = byUser[challenge.opponentId],
-            ownerStatus = users[challenge.opponentId]?.status,
-        )
-        // 요청자 시점으로 뒤집는다. photoUrl 의 `{party}` 조각은 역할 그대로 둔다 — 앱은 경로를
-        // 열기만 하고 해석하지 않는다.
-        val isChallenger = me == challenge.challengerId
-        return VerificationsView(
-            challengeId = challengeId,
-            me = if (isChallenger) challengerView else opponentView,
-            opponent = if (isChallenger) opponentView else challengerView,
-        )
-    }
+    fun viewsOf(challengeId: Long, owners: Map<Long, User>): Map<Long, PartyVerificationView> =
+        verificationRepository.findAllByChallengeIds(listOf(challengeId)).associate { v ->
+            v.userId to view(challengeId = challengeId, verification = v, ownerStatus = owners[v.userId]?.status)
+        }
 
     // ─── 3. 사진 읽기 (2026-08-18 2차 결정 — 서명 URL 폐기) ──────
 
     /**
-     * [party] 쪽 인증 사진의 바이트. 당사자 검사를 **요청 시점에 JWT 로** 한다.
+     * [targetUserId] 의 인증 사진 바이트. 당사자 검사를 **요청 시점에 JWT 로** 한다.
+     *
+     * 경로 조각이 역할(`challenger`/`opponent`)에서 **userId** 로 바뀌었다 (group-challenge) — N명에서
+     * `opponent` 는 한 사람을 가리키지 못한다. 당사자 = 참가자 행이 있는 사람(상세 열람 권한과 같다).
      *
      * ## 🔴 예외를 던지지 않는다 — sealed result 로 답한다
      *
@@ -237,7 +203,7 @@ class VerificationService(
      * 남긴 채 `photo_url` 만 NULL 로 미는데, 아래 `verification.photoUrl ?: return NotFound`
      * 가 그걸 그대로 받아낸다.
      *
-     * `IN_PROGRESS` 를 요구하지 않는다 — 조회([getVerifications])와 같은 이유로, 끝난 챌린지의
+     * `IN_PROGRESS` 를 요구하지 않는다 — 조회([viewsOf])와 같은 이유로, 끝난 챌린지의
      * 사진도 보여야 한다.
      *
      * ## 🔴 [PhotoReadResult.Found.etag] — 같은 경로가 **다른 바이트**를 낼 수 있게 됐다
@@ -248,17 +214,14 @@ class VerificationService(
      * 버전 표를 만들어 컨트롤러가 조건부 GET(`If-None-Match` → 304)을 할 수 있게 한다.
      */
     @Transactional(readOnly = true)
-    fun readPhoto(me: Long, challengeId: Long, party: VerificationParty): PhotoReadResult {
+    fun readPhoto(me: Long, challengeId: Long, targetUserId: Long): PhotoReadResult {
         val challenge = challengeRepository.findById(challengeId)
             ?: return PhotoReadResult.NotFound
-        if (me != challenge.challengerId && me != challenge.opponentId) {
+        if (challenge.participantOf(me) == null) {
             return PhotoReadResult.Forbidden
         }
 
-        val targetUserId = when (party) {
-            VerificationParty.CHALLENGER -> challenge.challengerId
-            VerificationParty.OPPONENT -> challenge.opponentId
-        }
+        // 대상이 참가자가 아니면 인증 행도 없다 — 아래 NotFound 로 떨어진다.
         val verification = verificationRepository.findAllByChallengeIds(listOf(challengeId))
             .firstOrNull { it.userId == targetUserId }
             ?: return PhotoReadResult.NotFound
@@ -308,13 +271,11 @@ class VerificationService(
      */
     private fun view(
         challengeId: Long,
-        party: VerificationParty,
-        userId: Long,
-        verification: Verification?,
+        verification: Verification,
         ownerStatus: UserStatus?,
     ): PartyVerificationView {
-        val status = verification?.status ?: VerificationStatus.PENDING
-        val key = verification?.photoUrl
+        val status = verification.status
+        val key = verification.photoUrl
         // 판단 기준은 status 가 아니라 **key 유무**다 — 탈퇴는 row(status/verified_at)를 보존한
         // 채 사진 파일과 key 만 지우기 때문이다 (mypage T-B2). 원래부터 key 로 보고 있던 덕분에
         // 이 줄은 그 feature 가 들어올 때도 고칠 것이 없었다.
@@ -325,17 +286,16 @@ class VerificationService(
         //    세 번째 줄이 경계하는 바로 그 실패다 — **영구 상태를 일시적 실패의 어휘로 말하는 것.**
         val hasPhoto = key != null
         return PartyVerificationView(
-            userId = userId,
             status = status,
-            photoUrl = if (hasPhoto) photoPath(challengeId, party) else null,
-            verifiedAt = verification?.verifiedAt,
+            photoUrl = if (hasPhoto) photoPath(challengeId, verification.userId) else null,
+            verifiedAt = verification.verifiedAt,
             // 🔴 여기도 status 가 아니라 **`verifiedAt` 유무**로 본다 (ai-verification).
             //    필요한 명제는 *"이 사람이 사진을 낸 적이 있는가"* 이고, AI 반려 이후로는
             //    `status == VERIFIED` 가 그 명제와 어긋난다(반려되면 FAILED 인데 낸 적은 있다).
             //    `verifiedAt` 은 [submit] 만이 쓰고 탈퇴도 판정도 건드리지 않으므로
             //    (VerificationRepository.clearPhotoKeysByUserId KDoc) 그 명제와 정확히 일치한다.
             //    ⚠️ 기존 데이터에서는 두 조건이 같은 값이다 — 동작 변화가 없다.
-            photoDeleted = verification?.verifiedAt != null &&
+            photoDeleted = verification.verifiedAt != null &&
                 key == null &&
                 ownerStatus == UserStatus.DELETED,
             // 🔴 **wire 게이트 — 계약 조항이다** (ai-verification api-contract §1.1).
@@ -344,13 +304,13 @@ class VerificationService(
             //    게이트가 없으면 `PASS` 의 통과 사유 · 무키 상태의 *"AI 검증이 비활성 상태입니다"* ·
             //    🔴 **네트워크 예외 메시지**까지 *"인증이 인정되지 않았어요: …"* 로 사용자에게 나간다.
             //    ⚠️ 조건식을 여기 적지 마라 — 판정 규칙의 사본이 된다 (`rejectedByAi` KDoc).
-            aiReason = verification?.takeIf { it.rejectedByAi() }?.aiReason,
+            aiReason = verification.takeIf { it.rejectedByAi() }?.aiReason,
         )
     }
 
     /** [readPhoto] 를 서빙하는 컨트롤러 경로. **상대 경로**다 — 앱이 자기 baseUrl 에 붙인다. */
-    private fun photoPath(challengeId: Long, party: VerificationParty): String =
-        "/api/v1/challenges/$challengeId/photos/${party.name.lowercase()}"
+    private fun photoPath(challengeId: Long, userId: Long): String =
+        "/api/v1/challenges/$challengeId/photos/$userId"
 
     companion object {
         // ── 사용자 노출 문구 (api-contract 확정. 변경 시 계약 + 테스트 동시 수정) ──
@@ -361,6 +321,7 @@ class VerificationService(
         const val MSG_PHOTO_REQUIRED = "사진을 첨부해주세요"
         const val MSG_NOT_JPEG = "JPEG 사진만 올릴 수 있어요"
         const val MSG_VERIFICATION_MISSING = "인증 정보를 찾을 수 없어요"
+        const val MSG_FORFEITED = "기권해서 인증할 수 없어요"
     }
 }
 
@@ -454,15 +415,19 @@ class VerificationSubmitTransactionalWorker(
         if (firstVerification) {
             // 🔴 발송은 커밋 후다 (push-fcm 결정사항 3번). 알림 실패가 인증을 롤백시키면 안 된다.
             //    롤백되면 커밋이 없으므로 리스너가 아예 실행되지 않는다 — 미발송이 공짜로 성립한다.
-            eventPublisher.publishEvent(
-                ChallengeNotificationEvent(
-                    // 인증했다는 사실을 알릴 대상은 **상대**다. 인증한 본인이 아니다.
-                    recipientId = challenge.opponentOf(me),
-                    actorId = me,
-                    type = NotificationType.OPPONENT_VERIFIED,
-                    challengeId = challenge.requiredId(),
-                ),
-            )
+            // 인증했다는 사실을 알릴 대상은 **나머지 당사자 전원**이다(G11). 인증한 본인이 아니다.
+            challenge.signed.filter { it.userId != me }.forEach { other ->
+                eventPublisher.publishEvent(
+                    ChallengeNotificationEvent(
+                        recipientId = other.userId,
+                        actorId = me,
+                        type = NotificationType.OPPONENT_VERIFIED,
+                        challengeId = challenge.requiredId(),
+                        // 문구가 인원과 무관하다("{닉}님이 인증 사진을 올렸습니다").
+                        group = null,
+                    ),
+                )
+            }
         }
 
         return SubmitOutcome(verification = saved, replacedPhotoKey = replacedPhotoKey)
@@ -482,6 +447,15 @@ class VerificationSubmitTransactionalWorker(
         val challenge = challengeRepository.loadAsParticipant(challengeId, me)
         if (challenge.status != ChallengeStatus.IN_PROGRESS) {
             throw OneButtonDialogException(VerificationService.MSG_NOT_IN_PROGRESS)
+        }
+        // 진행 중인데 서명하지 않은 참가자 = 그룹에서 거절·제외된 사람. 당사자가 아니다(인증 행도 없다).
+        if (challenge.participantOf(me)?.response != ParticipantResponse.SIGNED) {
+            throw SnackbarException(VerificationService.MSG_NOT_MINE)
+        }
+        // 🔴 그룹에서는 기권해도 챌린지가 진행 중일 수 있다(G4). 기권자의 결과는 이미 LOSE 로 확정됐으므로
+        //    그 뒤의 인증을 받지 않는다. 1:1 은 기권 즉시 COMPLETED 라 위에서 걸린다.
+        if (challenge.participantOf(me)?.forfeited == true) {
+            throw OneButtonDialogException(VerificationService.MSG_FORFEITED)
         }
         return challenge
     }
@@ -513,15 +487,16 @@ data class SubmitOutcome(
  * 챌린지 로드 + 당사자 검사. 순서가 의미를 만든다 — **없음 → 당사자 아님** 순이며
  * `ChallengeDetailService` 와 같다.
  *
- * 읽기 경로([VerificationService.getVerifications])와 쓰기 경로
- * ([VerificationSubmitTransactionalWorker.loadInProgressAsParticipant])가 같은 문을 쓰도록
- * 파일 스코프 함수로 둔다 — 트랜잭션 경계를 두 빈으로 가르면서 이 검사까지 복제하면
- * 한쪽만 고쳐지는 날이 온다.
+ * 참가자 행이 있는 사람만 통과한다(상세 열람 권한과 같다). **서명했는가**는 쓰기 경로가 상태 검사 **뒤에** 따로 본다 —
+ * 1:1 에서 아직 수락 전인 상대가 부르면 지금처럼 *"진행 중인 챌린지만"* 이 먼저 나가야 한다(1:1 동작 유지).
+ *
+ * 파일 스코프 함수로 둔 것은 트랜잭션 경계를 두 빈으로 가르면서 이 검사까지 복제하지 않기 위해서였다
+ * (읽기 경로 `getVerifications` 는 상세에 합쳐지며 사라졌다).
  */
 private fun ChallengeRepository.loadAsParticipant(challengeId: Long, me: Long): Challenge {
     val challenge = findById(challengeId)
         ?: throw OneButtonDialogException(VerificationService.MSG_NOT_FOUND)
-    if (me != challenge.challengerId && me != challenge.opponentId) {
+    if (challenge.participantOf(me) == null) {
         throw SnackbarException(VerificationService.MSG_NOT_MINE)
     }
     return challenge
@@ -551,10 +526,6 @@ private fun photoETag(key: String): String {
 
 private fun Challenge.requiredId(): Long = id ?: error("조회된 challenge 의 id 가 null 일 수 없습니다")
 
-private fun Challenge.opponentOf(me: Long): Long = if (me == challengerId) opponentId else challengerId
-
-/** 챌린지의 두 당사자. 사진 경로의 `{party}` 조각이 이 이름의 소문자다. */
-enum class VerificationParty { CHALLENGER, OPPONENT }
 
 /** [VerificationService.readPhoto] 의 결과. [Found] 외에는 바디가 없다. */
 sealed interface PhotoReadResult {
@@ -586,12 +557,6 @@ sealed interface PhotoReadResult {
 
 /** 양측 인증 상태. `challenger`/`opponent` 를 역할 그대로 담는다. */
 /** 요청자 기준 인증 현황. [me] 는 요청자, [opponent] 는 상대다 (역할과 무관). */
-data class VerificationsView(
-    val challengeId: Long,
-    val me: PartyVerificationView,
-    val opponent: PartyVerificationView,
-)
-
 /**
  * 한 사람의 인증 상태.
  *
@@ -605,7 +570,6 @@ data class VerificationsView(
  *   로 읽힌다. `photoDeleted` 는 **사진 자리 하나만 바꾸고 다른 데 쓸 수 없다.**
  */
 data class PartyVerificationView(
-    val userId: Long,
     val status: VerificationStatus,
     val photoUrl: String?,
     val verifiedAt: LocalDateTime?,

@@ -1,5 +1,6 @@
 package com.lwg.challenge.service.notification
 
+import com.lwg.challenge.domain.notification.NotificationMessages.GroupNotice
 import com.lwg.challenge.domain.notification.NotificationType
 
 /**
@@ -17,13 +18,16 @@ import com.lwg.challenge.domain.notification.NotificationType
  * 부수 효과로 `ChallengeCommandService` 의 변경이 "이벤트 발행 한 줄" 로 끝난다. 그 서비스는
  * 중복 검사·계약서 렌더링·verifications 생성이 얽힌 민감한 코드라 손을 덜 댈수록 좋다.
  *
- * @param recipientId 알림을 **받을** 사람. 신청이면 상대, 수락·거절이면 신청자다.
+ * @param recipientId 알림을 **받을** 사람. 그룹이면 같은 행동이 여러 이벤트(수신자당 1개)로 나간다(G11).
  * @param actorId 알림을 **유발한** 사람. 문구의 `{상대닉네임}` 자리에 들어간다.
  * @param challengeId `notifications.reference_id` 이자 `data.challengeId` 로 실린다.
+ * @param group 그룹 문구 변형. **null = 2명 문구.** 기본값을 두지 않는다 — 새 발행 지점이 그룹 문구를
+ *   조용히 빠뜨린 채 컴파일되지 않게 한다(group-challenge).
  */
 data class ChallengeNotificationEvent(
     val recipientId: Long,
     val actorId: Long,
     val type: NotificationType,
     val challengeId: Long,
+    val group: GroupNotice?,
 )

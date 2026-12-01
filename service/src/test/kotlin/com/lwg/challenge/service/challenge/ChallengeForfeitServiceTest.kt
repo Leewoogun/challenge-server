@@ -1,8 +1,11 @@
 package com.lwg.challenge.service.challenge
 
+import com.lwg.challenge.domain.challenge.result
+import com.lwg.challenge.domain.challenge.forfeitedBy
 import com.lwg.challenge.core.time.KstTime
 import com.lwg.challenge.domain.challenge.Challenge
-import com.lwg.challenge.domain.challenge.ChallengeResult
+import com.lwg.challenge.domain.challenge.oneOnOne
+import com.lwg.challenge.domain.challenge.PairResult
 import com.lwg.challenge.domain.challenge.ChallengeStatus
 import com.lwg.challenge.domain.challenge.Outcome
 import com.lwg.challenge.domain.common.ResponseCode
@@ -85,7 +88,7 @@ class ChallengeForfeitServiceTest {
         seedVerification(OPPONENT, VerificationStatus.PENDING)
     }
 
-    private fun challenge(status: ChallengeStatus, result: ChallengeResult? = null) = Challenge(
+    private fun challenge(status: ChallengeStatus, result: PairResult? = null) = oneOnOne(
         id = CHALLENGE_ID,
         challengerId = CHALLENGER,
         opponentId = OPPONENT,
@@ -140,13 +143,14 @@ class ChallengeForfeitServiceTest {
 
         assertEquals(CHALLENGE_ID, view.challengeId)
         assertEquals(ChallengeStatus.COMPLETED, view.status, "기권은 자정을 기다리지 않는다")
-        assertEquals(ChallengeResult.OPPONENT_WIN, view.result, "역할 기준 — 기권자의 반대편이 이긴다")
+        // 역할 기준 `result` 는 응답에서 삭제됐다(group-challenge 계약 §7) — 저장된 값으로 본다.
+        assertEquals(PairResult.OPPONENT_WIN, stored().result, "역할 기준 — 기권자의 반대편이 이긴다")
         assertEquals(Outcome.LOSE, view.myResult, "요청자 시점")
         assertEquals(now, view.completedAt, "completedAt 은 판정 시각(주입된 Clock)이자 기권 시각이다")
 
         val challenge = stored()
         assertEquals(ChallengeStatus.COMPLETED, challenge.status)
-        assertEquals(ChallengeResult.OPPONENT_WIN, challenge.result)
+        assertEquals(PairResult.OPPONENT_WIN, challenge.result)
         assertEquals(CHALLENGER, challenge.forfeitedBy, "기권자가 기록된다")
         assertEquals(now, challenge.completedAt)
     }
@@ -154,7 +158,7 @@ class ChallengeForfeitServiceTest {
     /**
      * 🔴 **이 feature 의 핵심 단언이다** (spec §3).
      *
-     * 상대도 미인증인 조합. 기존 판정 규칙만 있었다면 [ChallengeResult.BOTH_LOSE] 가 나오고
+     * 상대도 미인증인 조합. 기존 판정 규칙만 있었다면 [PairResult.BOTH_LOSE] 가 나오고
      * **양쪽 다 패배가 쌓인다.** 기권은 그 자리를 상대 승으로 바꾼다 — 사용자 결정(2026-09-05).
      *
      * [com.lwg.challenge.domain.challenge.ChallengeVerdictTest] 가 순수 함수 층에서 같은 것을
@@ -169,8 +173,8 @@ class ChallengeForfeitServiceTest {
         val view = service.forfeit(me = CHALLENGER, challengeId = CHALLENGE_ID)
 
         assertEquals(
-            ChallengeResult.OPPONENT_WIN,
-            view.result,
+            PairResult.OPPONENT_WIN,
+            stored().result,
             "기존 규칙이면 BOTH_LOSE 가 나올 자리다. 여기가 깨지면 기권이 '미인증 취급' 으로 되돌아간 것이다",
         )
 
@@ -335,7 +339,7 @@ class ChallengeForfeitServiceTest {
 
         val view = service.forfeit(me = CHALLENGER, challengeId = CHALLENGE_ID)
 
-        assertEquals(ChallengeResult.OPPONENT_WIN, view.result)
+        assertEquals(PairResult.OPPONENT_WIN, stored().result)
     }
 
     // ─── 4. 되돌릴 수 없다 · 두 번은 안 된다 (spec §3) ───────────

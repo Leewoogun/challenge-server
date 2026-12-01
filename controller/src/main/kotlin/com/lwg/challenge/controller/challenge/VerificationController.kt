@@ -1,14 +1,9 @@
 package com.lwg.challenge.controller.challenge
 
-import com.lwg.challenge.controller.challenge.dto.ChallengeVerificationsData
-import com.lwg.challenge.controller.challenge.dto.ChallengeVerificationsResponse
-import com.lwg.challenge.controller.challenge.dto.PartyVerificationDto
 import com.lwg.challenge.controller.challenge.dto.SubmitVerificationData
 import com.lwg.challenge.controller.challenge.dto.SubmitVerificationResponse
 import com.lwg.challenge.domain.common.exception.UnauthorizedException
-import com.lwg.challenge.service.verification.PartyVerificationView
 import com.lwg.challenge.service.verification.PhotoReadResult
-import com.lwg.challenge.service.verification.VerificationParty
 import com.lwg.challenge.service.verification.VerificationService
 import io.swagger.v3.oas.annotations.Operation
 import io.swagger.v3.oas.annotations.security.SecurityRequirement
@@ -90,76 +85,30 @@ class VerificationController(
         )
     }
 
-    @GetMapping("/challenges/{id}/verifications")
-    @Operation(
-        summary = "양측 인증 현황 + 사진 경로",
-        description = "당사자만 조회 가능 (ADR-0011 §4). 요청자 기준 me/opponent 로 반환한다. " +
-            "photoUrl 은 만료 없는 상대 경로이며, 열 때 Authorization 이 필요하다.",
-    )
-    @SecurityRequirement(name = "bearerAuth")
-    fun getVerifications(
-        @PathVariable("id") id: Long,
-    ): ChallengeVerificationsResponse {
-        val view = verificationService.getVerifications(me = currentUserId(), challengeId = id)
-        return ChallengeVerificationsResponse(
-            data = ChallengeVerificationsData(
-                challengeId = view.challengeId,
-                me = view.me.toDto(),
-                opponent = view.opponent.toDto(),
-            ),
-        )
-    }
+    // 🔴 인증 현황 `GET /challenges/{id}/verifications` 는 삭제됐다 — 상세 participants[].verification 으로
+    //    합쳤다(group-challenge 계약 §6). N명에서 두 응답을 앱이 userId 로 합치는 규칙을 없애기 위해서다.
 
-    /**
-     * 인증 사진 바이트 서빙 (2026-08-18 2차 결정 — 조회 서명 URL 폐기).
-     *
-     * ## 🔴 이 경로만 `BaseResponse` 를 쓰지 않는다 — 바이트가 응답이다
-     *
-     * 앱 이미지 로더가 이 응답을 그대로 이미지로 파싱한다. 실패를 JSON 바디로 답하면
-     * 로더가 깨지므로 **HTTP status 로만** 답한다. 서비스도 같은 이유로 예외 대신
-     * [PhotoReadResult] 를 돌려준다 — `VerificationService.readPhoto` KDoc 참조.
-     *
-     * ## 🔴 캐시 — 200 은 **매번 재검증**, 404 는 절대 캐시하지 않는다
-     *
-     * 🔴 **`max-age=86400` 은 폐기됐다 (verification-photo-replace, 2026-09-02).** 그 값이 서 있던
-     * 근거는 *"사진은 재제출 거부로 불변"* 이었는데, **교체가 열리면서 그 전제가 사라졌다.**
-     * 경로는 그대로인데 바이트가 바뀌므로, 길게 캐시하면 **상대가 사진을 바꿔도 최대 하루 동안
-     * 옛 사진이 보인다** — 에러도 로그도 남지 않는 조용한 실패다.
-     *
-     * 대신 `no-cache`(= 쓸 때마다 재검증) + **ETag** 를 준다. 바뀌지 않았으면 **304 + 바디 0바이트**
-     * 라 재진입 비용은 그대로 싸다. 🔵 ETag 는 저장소 key 에서 나오므로 *"사진이 바뀌면 반드시
-     * 바뀐다"* 가 보장된다 (`VerificationService.photoETag`).
-     *
-     * ⚠️ **HTTP 캐시만 다룬다.** 이미지 로더가 URL 을 키로 하는 **메모리 캐시**를 따로 두면
-     * 이 헤더가 닿지 않는다 — 앱 쪽에서 별도로 무효화해야 한다 (mobile-dev 통지 대상).
-     *
-     * **404 는 캐시하면 안 된다** — 상대가 아직 인증하지 않은 상태에서 받은 404 가 캐시되면
-     * **상대가 인증한 뒤에도 사진이 안 보인다.** 같은 URL 의 응답이 404 → 200 으로 바뀌는
-     * 자리다. 403/404 에 `no-store` 를 붙이는 이유다.
-     */
-    @GetMapping("/challenges/{id}/photos/{party}")
+    @GetMapping("/challenges/{id}/photos/{userId}")
     @Operation(
         summary = "인증 사진 바이트 (당사자만)",
         description = "🔴 응답이 BaseResponse 가 아니라 **JPEG 바이트**다. 실패는 바디 없이 HTTP status 로만 답한다: " +
             "200=바이트(image/jpeg), 304=If-None-Match 가 현재 ETag 와 같음, " +
-            "400=party 가 challenger/opponent 가 아님, 401=인증 없음, " +
-            "403=당사자 아님, 404=챌린지 없음/아직 인증 안 함/파일 없음. " +
+            "400=userId 가 숫자가 아님, 401=인증 없음, " +
+            "403=요청자가 참가자 아님, 404=챌린지 없음/대상이 참가자 아님/아직 인증 안 함/파일 없음. " +
             "앱은 이미지 로더의 인증 HttpClient 로 이 경로를 그대로 연다. " +
             "🔴 사진 교체가 가능하므로 같은 경로가 다른 바이트를 낼 수 있다 — 200 은 `no-cache` 이며 ETag 로 재검증한다.",
     )
     @SecurityRequirement(name = "bearerAuth")
     fun readPhoto(
         @PathVariable("id") id: Long,
-        @PathVariable("party") party: String,
+        @PathVariable("userId") userId: String,
         @RequestHeader(HttpHeaders.IF_NONE_MATCH, required = false) ifNoneMatch: String?,
     ): ResponseEntity<ByteArray> {
-        // 🔴 enum 을 @PathVariable 로 직접 받지 않는다 — 변환 실패가
+        // 🔴 Long 을 @PathVariable 로 직접 받지 않는다 — 변환 실패가
         //    MethodArgumentTypeMismatchException 으로 튀어 handleUncaught 의 500 이 된다.
-        val verificationParty = VerificationParty.entries
-            .firstOrNull { it.name.equals(party, ignoreCase = true) }
-            ?: return ResponseEntity.badRequest().build()
+        val targetUserId = userId.toLongOrNull() ?: return ResponseEntity.badRequest().build()
 
-        return when (val result = verificationService.readPhoto(currentUserId(), id, verificationParty)) {
+        return when (val result = verificationService.readPhoto(currentUserId(), id, targetUserId)) {
             is PhotoReadResult.Found ->
                 if (matchesETag(ifNoneMatch, result.etag)) {
                     ResponseEntity.status(HttpStatus.NOT_MODIFIED)
@@ -205,18 +154,6 @@ class VerificationController(
 
     // ─── helpers ─────────────────────────────────────────────────
 
-    private fun PartyVerificationView.toDto() = PartyVerificationDto(
-        status = status,
-        photoUrl = photoUrl,
-        verifiedAt = verifiedAt,
-        // 탈퇴로 사진이 지워졌는지는 서비스가 이미 판정했다 — 앱은 "왜" 가 아니라
-        // "뭘 그릴지" 만 받는다 (`PartyVerificationDto.photoDeleted` KDoc).
-        photoDeleted = photoDeleted,
-        // 통과했거나 판별하지 않았으면 null 이다 — 앱은 non-null 일 때만 그린다.
-        aiReason = aiReason,
-    )
-
-    /** `ChallengeCommandController` 와 같은 규칙. principal 은 userId(Long). */
     private fun currentUserId(): Long {
         val auth = SecurityContextHolder.getContext().authentication
             ?: throw UnauthorizedException("인증이 필요합니다")

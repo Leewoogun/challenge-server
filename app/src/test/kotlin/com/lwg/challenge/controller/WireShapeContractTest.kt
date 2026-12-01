@@ -9,7 +9,7 @@ import com.lwg.challenge.controller.auth.dto.RefreshResponse
 import com.lwg.challenge.controller.challenge.dto.ActiveChallengeDto
 import com.lwg.challenge.controller.challenge.dto.ActiveChallengeListData
 import com.lwg.challenge.controller.challenge.dto.ActiveChallengeMeDto
-import com.lwg.challenge.controller.challenge.dto.ActiveChallengeOpponentDto
+import com.lwg.challenge.controller.challenge.dto.ActiveChallengeOtherDto
 import com.lwg.challenge.controller.challenge.dto.ActiveChallengeResponse
 import com.lwg.challenge.controller.challenge.dto.CancelChallengeData
 import com.lwg.challenge.controller.challenge.dto.CancelChallengeResponse
@@ -18,16 +18,19 @@ import com.lwg.challenge.controller.challenge.dto.ChallengeCreateResponse
 import com.lwg.challenge.controller.challenge.dto.ChallengeDetailData
 import com.lwg.challenge.controller.challenge.dto.ChallengeDetailResponse
 import com.lwg.challenge.controller.challenge.dto.ChallengeHistoryDto
+import com.lwg.challenge.controller.challenge.dto.ChallengeHistoryOtherDto
 import com.lwg.challenge.controller.challenge.dto.ChallengeHistoryMonthData
 import com.lwg.challenge.controller.challenge.dto.ChallengeHistoryResponse
 import com.lwg.challenge.controller.challenge.dto.ChallengeStatusData
-import com.lwg.challenge.controller.challenge.dto.ChallengeVerificationsData
-import com.lwg.challenge.controller.challenge.dto.ChallengeVerificationsResponse
 import com.lwg.challenge.controller.challenge.dto.ContractDto
 import com.lwg.challenge.controller.challenge.dto.ForfeitChallengeData
 import com.lwg.challenge.controller.challenge.dto.ForfeitChallengeResponse
-import com.lwg.challenge.controller.challenge.dto.MyPartyDto
-import com.lwg.challenge.controller.challenge.dto.PartyDto
+import com.lwg.challenge.controller.challenge.dto.MemberDto
+import com.lwg.challenge.controller.challenge.dto.ParticipantDto
+import com.lwg.challenge.controller.challenge.dto.StartChallengeResponse
+import com.lwg.challenge.controller.challenge.dto.WaitingChallengeItem
+import com.lwg.challenge.controller.challenge.dto.WaitingChallengesData
+import com.lwg.challenge.controller.challenge.dto.WaitingChallengesResponse
 import com.lwg.challenge.controller.challenge.dto.PartyVerificationDto
 import com.lwg.challenge.controller.challenge.dto.SubmitVerificationData
 import com.lwg.challenge.controller.challenge.dto.SubmitVerificationResponse
@@ -66,7 +69,8 @@ import com.lwg.challenge.controller.record.dto.RecordData
 import com.lwg.challenge.controller.record.dto.RecordResponse
 import com.lwg.challenge.controller.user.dto.UserInfoData
 import com.lwg.challenge.controller.user.dto.UserInfoResponse
-import com.lwg.challenge.domain.challenge.ChallengeResult
+import com.lwg.challenge.domain.challenge.ParticipantResponse
+import com.lwg.challenge.domain.challenge.RejectRule
 import com.lwg.challenge.domain.challenge.ChallengeStatus
 import com.lwg.challenge.domain.challenge.Outcome
 import com.lwg.challenge.domain.friend.FriendshipStatus
@@ -380,17 +384,21 @@ class WireShapeContractTest {
     }
 
     // ─── challenges ──────────────────────────────────────────────
+    //
+    // 🔴 group-challenge(2026-11-18)에서 **하위 호환 없이** 바뀐 shape 이다 — 사용자 확정 방침, 서버·앱 동시 배포.
+    //    `opponent` → `others[]`, 상세 `me`/`opponent`/`myResult`/`forfeitedBy` → `participants[]`, 보관함 `opponent*` →
+    //    `others[]`, 기권 `result` 삭제, 인증 현황 API 삭제(상세 `participants[].verification`). 아래 기대 집합은 그 계약
+    //    (group-challenge api-contract)을 손으로 옮긴 것이다.
 
     /**
      * 🔴 **진행 중 카드로 고정한다** — `myResult` 가 **null 인 인스턴스**다.
      *
-     * `myResult` 는 홈 카드의 **다수(진행 중)에서 항상 null** 이다. 즉 이 응답에서 실제로 흐르는 값은 대부분 null 이고,
-     * `@JsonInclude(NON_NULL)` 이 켜지는 순간 **카드 대부분에서 키가 통째로 사라진다** —
-     * 모바일 실패 모드가 `JsonConvertException` → `MissingFieldException` 으로 조용히 바뀐다(#24).
-     * 값이 채워진 인스턴스로 고정하면 그 사고를 이 테스트가 못 본다.
+     * `myResult` 는 홈 카드의 **다수(진행 중)에서 항상 null** 이다. `@JsonInclude(NON_NULL)` 이 켜지는 순간
+     * **카드 대부분에서 키가 통째로 사라진다** — 모바일 실패 모드가 `JsonConvertException` → `MissingFieldException`
+     * 으로 조용히 바뀐다(#24). 값이 채워진 인스턴스로 고정하면 그 사고를 이 테스트가 못 본다.
      */
     @Test
-    fun `ActiveChallengeResponse - 홈 카드 7필드 + me·opponent 객체 (진행 중 = myResult null)`() {
+    fun `ActiveChallengeResponse - 홈 카드 7필드 + me 객체 + others 배열 (진행 중 = myResult null)`() {
         val response = ActiveChallengeResponse(
             ActiveChallengeListData(
                 listOf(
@@ -401,10 +409,16 @@ class WireShapeContractTest {
                         deadline = LocalDateTime.of(2026, 8, 7, 0, 0),
                         bet = "b",
                         me = ActiveChallengeMeDto(mission = "m", verificationStatus = VerificationStatus.PENDING),
-                        opponent = ActiveChallengeOpponentDto(
-                            nickname = "n",
-                            mission = "om",
-                            verificationStatus = VerificationStatus.PENDING,
+                        others = listOf(
+                            ActiveChallengeOtherDto(
+                                userId = 2L,
+                                nickname = "n",
+                                // null 이어도 키가 남는지 본다 — 카카오 프로필 없는 사용자가 흔하다.
+                                profileImageUrl = null,
+                                mission = "om",
+                                verificationStatus = VerificationStatus.PENDING,
+                                forfeited = false,
+                            ),
                         ),
                     ),
                 ),
@@ -415,32 +429,26 @@ class WireShapeContractTest {
 
         val card = data.path("activeChallenges").first()
         assertKeys(
-            setOf(
-                "challengeId", "status", "myResult", "deadline", "bet", "me", "opponent",
-            ),
+            setOf("challengeId", "status", "myResult", "deadline", "bet", "me", "others"),
             card,
             "ActiveChallengeDto",
         )
         assertKeys(setOf("mission", "verificationStatus"), card.path("me"), "ActiveChallengeMeDto")
+        assertTrue(card.path("others").isArray, "others 는 배열이다 — 1:1 도 원소 1개")
         assertKeys(
-            setOf("nickname", "mission", "verificationStatus"),
-            card.path("opponent"),
-            "ActiveChallengeOpponentDto",
+            setOf("userId", "nickname", "profileImageUrl", "mission", "verificationStatus", "forfeited"),
+            card.path("others").first(),
+            "ActiveChallengeOtherDto",
         )
+        assertTrue(card.path("others").first().path("profileImageUrl").isNull, "profileImageUrl 키가 있고 값이 null 이어야 한다")
         // status 는 non-null 이다 — 카드가 결과 표시로 갈아탈 유일한 신호라 값까지 본다 (계약 §2.2).
         assertEquals("IN_PROGRESS", card.path("status").asText())
         assertTrue(card.path("myResult").isNull, "myResult 키가 있고 값이 null 이어야 한다")
-        // 키 부재와 값 null 은 모바일에서 서로 다른 예외라 원문까지 확인한다 (#24 선례).
         val raw = mapper.writeValueAsString(response)
         assertTrue(raw.contains(""""myResult":null"""), "원문에 myResult 가 null 값으로 남아야 한다. actual=$raw")
     }
 
-    /**
-     * 판정된 카드의 `myResult`(내 시점).
-     *
-     * 🔴 `myResult` 는 `LOSE` 로 접히지 않고 `"BOTH_LOSE"` 로 나간다(모바일 협의 확정 — `Outcome` KDoc).
-     * 역할 기준 `result` 는 이 응답에서 제거됐다 — 내가 challenger 인지 알 수 없어 해석 불가.
-     */
+    /** 판정된 카드의 `myResult`(내 시점). 🔴 `LOSE` 로 접히지 않고 `"BOTH_LOSE"` 로 나간다(`Outcome` KDoc). */
     @Test
     fun `ActiveChallengeResponse - 판정된 카드는 myResult 가 BOTH_LOSE 그대로 나간다`() {
         val data = dataOf(
@@ -454,10 +462,8 @@ class WireShapeContractTest {
                             deadline = LocalDateTime.of(2026, 8, 7, 0, 0),
                             bet = "b",
                             me = ActiveChallengeMeDto(mission = "m", verificationStatus = VerificationStatus.FAILED),
-                            opponent = ActiveChallengeOpponentDto(
-                                nickname = "n",
-                                mission = "om",
-                                verificationStatus = VerificationStatus.FAILED,
+                            others = listOf(
+                                ActiveChallengeOtherDto(2L, "n", "https://cdn/u/2.jpg", "om", VerificationStatus.FAILED, forfeited = false),
                             ),
                         ),
                     ),
@@ -470,24 +476,13 @@ class WireShapeContractTest {
     }
 
     /**
-     * 계약서 보관함 — 한 달치 (mypage T-B1, 2026-08-28 월 단위 개정).
+     * 계약서 보관함 — 한 달치 (mypage T-B1, 2026-08-28 월 단위 개정 → group-challenge 카드 6필드).
      *
-     * 🔴 **data 가 3키인 것과 카드가 7필드인 것이 각각 계약이다.**
-     *
-     * data 쪽: 1차는 `histories` 하나였고 개정으로 `month`·`firstArchivedMonth` 가 붙었다.
-     * 이 둘이 사라지면 앱이 **월 표시와 화살표를 그릴 근거를 통째로 잃는다** — 목록은 멀쩡히
-     * 나가므로 jsonPath 로 목록만 보는 테스트는 그 사고를 통과시킨다.
-     *
-     * 카드 쪽(design §7-④): 이 테스트는 원래 *"키가 사라지면 실패"* 만 보지만, 여기서는
-     * `added` 쪽도 눈여겨봐야 한다 — 홈 카드와 모양을 맞추자며 `result`(역할 기준)나 인증
-     * 상태 2필드를 되살리기 쉬운 자리이고, 그건 **추가가 아니라 결정의 번복**이다.
-     * 그 축은 `ChallengeHistoryControllerTest` 가 원문으로 막는다.
-     *
-     * 세 시간 필드(`month`·`firstArchivedMonth`·`challengeDate`)는 값까지 본다 —
-     * `[2026,8]` / `[2026,8,24]` **배열**로 새는 회귀가 이 프로젝트에 실제로 있었던 실패 모드다.
+     * 🔴 **data 가 3키인 것과 카드 모양이 각각 계약이다.** `opponentNickname`·`opponentMission` 이 `others[]` 로
+     * 바뀌었다(group-challenge 계약 §11). 세 시간 필드는 값까지 본다 — 배열로 새는 회귀가 실제로 있었다.
      */
     @Test
-    fun `ChallengeHistoryResponse - 월 3키 + 카드 7필드`() {
+    fun `ChallengeHistoryResponse - 월 3키 + 카드 6필드 + others 배열`() {
         val response = ChallengeHistoryResponse(
             ChallengeHistoryMonthData(
                 month = YearMonth.of(2026, 8),
@@ -496,9 +491,8 @@ class WireShapeContractTest {
                     ChallengeHistoryDto(
                         challengeId = 1001L,
                         challengeDate = LocalDate.of(2026, 8, 24),
-                        opponentNickname = "민수",
                         myMission = "오늘 운동 1시간 하기",
-                        opponentMission = "책 30페이지 읽기",
+                        others = listOf(ChallengeHistoryOtherDto(nickname = "민수", mission = "책 30페이지 읽기")),
                         bet = "커피 사기",
                         myResult = Outcome.BOTH_LOSE,
                     ),
@@ -514,25 +508,19 @@ class WireShapeContractTest {
 
         val card = data.path("histories").first()
         assertKeys(
-            setOf(
-                "challengeId", "challengeDate", "opponentNickname",
-                "myMission", "opponentMission", "bet", "myResult",
-            ),
+            setOf("challengeId", "challengeDate", "myMission", "others", "bet", "myResult"),
             card,
             "ChallengeHistoryDto",
         )
+        assertKeys(setOf("nickname", "mission"), card.path("others").first(), "ChallengeHistoryOtherDto")
         assertEquals("2026-08-24", card.path("challengeDate").asText())
         // 🔴 BOTH_LOSE 는 LOSE 로 접히지 않고 그대로 나간다 (`Outcome` KDoc).
         assertEquals("BOTH_LOSE", card.path("myResult").asText())
     }
 
     /**
-     * 🔴 보관함은 **빌 수 있다** — `rankings` 가 *"절대 비지 않는다"* 인 것과 반대 축이라
-     * 빈 배열이 실제로 직렬화되는지까지 본다. 모바일의 빈 상태 판정이 여기 달려 있다.
-     *
-     * 개정 후에는 이 경우가 **더 흔해졌다** — 빈 달을 건너뛰지 않는 것이 확정된 동작이라
-     * 사용자가 화살표를 누르는 대부분의 달이 `[]` 다. 그리고 그때도 `month`·`firstArchivedMonth`
-     * 는 함께 나가야 한다.
+     * 🔴 보관함은 **빌 수 있다** — 빈 배열이 실제로 직렬화되는지까지 본다. 그때도 `month`·`firstArchivedMonth` 는
+     * 함께 나가야 한다.
      */
     @Test
     fun `ChallengeHistoryResponse - 빈 달도 month 와 하한 신호를 함께 낸다`() {
@@ -554,14 +542,7 @@ class WireShapeContractTest {
         )
     }
 
-    /**
-     * 🔴 **`firstArchivedMonth` 가 `null` 이어도 키는 남는다** — 기록 0건 계정.
-     *
-     * 이 프로젝트 Jackson 에 `@JsonInclude(NON_NULL)` 이 없다는 것(이 파일 최상단 KDoc 실측)에
-     * 모바일이 기대고 있다. 나중에 누가 전역으로 `NON_NULL` 을 켜면 **키가 조용히 사라지고**,
-     * 앱은 *"기록 전무"* 를 판정할 신호를 잃은 채 빈 달 화면을 그린다 — 목록은 멀쩡히 `[]` 라
-     * 다른 어떤 단언도 이걸 못 잡는다.
-     */
+    /** 🔴 **`firstArchivedMonth` 가 `null` 이어도 키는 남는다** — 기록 0건 계정. */
     @Test
     fun `ChallengeHistoryResponse - firstArchivedMonth 는 null 이어도 키가 남는다`() {
         val response = ChallengeHistoryResponse(
@@ -580,7 +561,7 @@ class WireShapeContractTest {
     }
 
     @Test
-    fun `ReceivedChallengesResponse - 받은 도전장 6필드 + opponent 객체`() {
+    fun `ReceivedChallengesResponse - 받은 도전장 9필드 + opponent 객체 + members 배열`() {
         val data = dataOf(
             ReceivedChallengesResponse(
                 ReceivedChallengesData(
@@ -597,26 +578,67 @@ class WireShapeContractTest {
                                 profileImageUrl = null,
                                 mission = "m",
                             ),
+                            participantCount = 3,
+                            rejectRule = RejectRule.CANCEL_ALL,
+                            members = listOf(memberDto()),
                         ),
                     ),
                 ),
             ),
         )
         assertKeys(setOf("challenges"), data, "ReceivedChallengesData")
+        val item = data.path("challenges").first()
         assertKeys(
-            setOf("challengeId", "betContent", "challengeDate", "deadline", "createdAt", "opponent"),
-            data.path("challenges").first(),
+            setOf(
+                "challengeId", "betContent", "challengeDate", "deadline", "createdAt", "opponent",
+                "participantCount", "rejectRule", "members",
+            ),
+            item,
             "ReceivedChallengeItem",
         )
-        assertKeys(
-            setOf("id", "nickname", "profileImageUrl", "mission"),
-            data.path("challenges").first().path("opponent"),
-            "ReceivedChallengeOpponentDto",
+        assertKeys(setOf("id", "nickname", "profileImageUrl", "mission"), item.path("opponent"), "ReceivedChallengeOpponentDto")
+        assertKeys(memberKeys, item.path("members").first(), "MemberDto")
+        assertEquals("CANCEL_ALL", item.path("rejectRule").asText())
+    }
+
+    /** 시작 대기 (group-challenge 계약 §8). `canStartNow` 는 non-null Boolean 이고 값까지 본다. */
+    @Test
+    fun `WaitingChallengesResponse - 시작 대기 8필드 + members 배열`() {
+        val data = dataOf(
+            WaitingChallengesResponse(
+                WaitingChallengesData(
+                    listOf(
+                        WaitingChallengeItem(
+                            challengeId = 24L,
+                            sentByMe = true,
+                            rejectRule = RejectRule.CONTINUE,
+                            canStartNow = true,
+                            myMission = "운동",
+                            bet = "치킨",
+                            deadline = LocalDateTime.of(2026, 11, 21, 0, 0),
+                            members = listOf(memberDto()),
+                        ),
+                    ),
+                ),
+            ),
         )
+        assertKeys(setOf("challenges"), data, "WaitingChallengesData")
+        val item = data.path("challenges").first()
+        assertKeys(
+            setOf("challengeId", "sentByMe", "rejectRule", "canStartNow", "myMission", "bet", "deadline", "members"),
+            item,
+            "WaitingChallengeItem",
+        )
+        // 🔴 Boolean 은 is 접두어 규칙과 무관하게 그대로의 이름으로 나가야 한다.
+        assertEquals(true, item.path("canStartNow").asBoolean(false))
+        assertEquals(true, item.path("sentByMe").asBoolean(false))
+        assertEquals("2026-11-21 00:00:00", item.path("deadline").asText())
+        assertKeys(memberKeys, item.path("members").first(), "MemberDto")
+        assertEquals(false, item.path("members").first().path("isChallenger").asBoolean(true), "isChallenger 키 그대로")
     }
 
     @Test
-    fun `챌린지 명령 응답 3종`() {
+    fun `챌린지 명령 응답 4종`() {
         assertKeys(
             setOf("challengeId", "status", "challengeDate", "deadline"),
             dataOf(
@@ -636,6 +658,11 @@ class WireShapeContractTest {
             "ChallengeStatusData",
         )
         assertKeys(
+            setOf("challengeId", "status"),
+            dataOf(StartChallengeResponse(ChallengeStatusData(1L, ChallengeStatus.IN_PROGRESS))),
+            "ChallengeStatusData (지금 시작)",
+        )
+        assertKeys(
             setOf("challengeId"),
             dataOf(CancelChallengeResponse(CancelChallengeData(1L))),
             "CancelChallengeData",
@@ -643,94 +670,100 @@ class WireShapeContractTest {
     }
 
     @Test
-    fun `ChallengeDetailResponse - 상세 + 당사자 + 계약서`() {
+    fun `ChallengeDetailResponse - 상세 9필드 + participants 배열 + 계약서 2필드`() {
         val data = dataOf(ChallengeDetailResponse(detailData()))
-        assertKeys(
-            setOf(
-                "challengeId", "status", "myResult", "forfeitedBy", "challengeDate", "deadline",
-                "betContent", "me", "opponent", "contract",
-            ),
-            data,
-            "ChallengeDetailData",
-        )
-        assertKeys(setOf("nickname", "profileImageUrl", "mission"), data.path("me"), "MyPartyDto")
-        assertKeys(setOf("userId", "nickname", "profileImageUrl", "mission"), data.path("opponent"), "PartyDto")
-        assertKeys(
-            setOf(
-                "content", "isFinalized",
-                "mySignature", "mySignedAt",
-                "opponentSignature", "opponentSignedAt",
-            ),
-            data.path("contract"),
-            "ContractDto",
-        )
+        assertKeys(detailKeys, data, "ChallengeDetailData")
+        assertKeys(participantKeys, data.path("participants").first(), "ParticipantDto")
+        assertKeys(setOf("content", "isFinalized"), data.path("contract"), "ContractDto")
+        // 🔴 `isMe` / `isChallenger` / `isFinalized` 는 is 접두어를 단 채 나가야 한다 — Jackson Kotlin 모듈이 접두어를
+        //    떼면 앱 DTO 가 기본값 없이 받는 키가 사라진다.
+        val me = data.path("participants").first()
+        assertEquals(true, me.path("isMe").asBoolean(false))
+        assertEquals(true, me.path("isChallenger").asBoolean(false))
+        assertEquals("SIGNED", me.path("response").asText())
+        assertEquals("2026-08-03 11:20:00", me.path("signedAt").asText())
+        assertEquals(false, data.path("canStartNow").asBoolean(true))
+        assertEquals("CANCEL_ALL", data.path("rejectRule").asText())
     }
 
     /**
-     * 🔴 `contract: null` 이어도 **키는 남아 있어야 한다** (#24).
-     *
-     * 누가 `@JsonInclude(NON_NULL)` 을 켜면 키가 통째로 사라지고, 모바일 실패 모드가
-     * `JsonConvertException` → `MissingFieldException` 으로 **조용히 바뀐다.**
+     * 🔴 null 인 필드도 **키는 남아야 한다** (#24). 시작 전 대기자 — 미션·서명·결과·인증이 전부 null 인 참가자 —
+     * 와 계약서 없는 상세가 최대 null 인스턴스다.
      */
     @Test
     fun `null 인 필드도 키는 남는다`() {
-        val data = dataOf(
-            ChallengeDetailResponse(
-                detailData().copy(
-                    contract = null,
-                    me = detailData().me.copy(profileImageUrl = null, mission = null),
-                ),
-            ),
+        val waiting = participantDto().copy(
+            userId = 3L,
+            isMe = false,
+            isChallenger = false,
+            response = ParticipantResponse.WAITING,
+            profileImageUrl = null,
+            mission = null,
+            signature = null,
+            signedAt = null,
+            outcome = null,
+            verification = null,
         )
-        assertKeys(
-            setOf(
-                "challengeId", "status", "myResult", "forfeitedBy", "challengeDate", "deadline",
-                "betContent", "me", "opponent", "contract",
-            ),
-            data,
-            "ChallengeDetailData (null 최대)",
-        )
+        val data = dataOf(ChallengeDetailResponse(detailData().copy(contract = null, participants = listOf(participantDto(), waiting))))
+        assertKeys(detailKeys, data, "ChallengeDetailData (null 최대)")
         assertTrue(data.path("contract").isNull, "contract 키가 있고 값이 null 이어야 한다")
-        assertTrue(data.path("me").path("mission").isNull, "mission 키가 있고 값이 null 이어야 한다")
-        // [detailData] 는 IN_PROGRESS 라 myResult 가 null 이다 — 상세에서도 **대부분의 응답이
-        // null 인 필드**이므로 여기서 키 존재를 못박는다 (계약 §1: status != COMPLETED ⇒ 항상 null).
-        assertTrue(data.path("myResult").isNull, "myResult 키가 있고 값이 null 이어야 한다")
-        // 기권 없는 챌린지가 압도적 다수라 이 키도 거의 항상 null 이다 (challenge-forfeit).
-        // 키가 사라지면 앱은 "기권 없음" 과 "필드 자체가 없음" 을 구별하지 못한다.
-        assertTrue(data.path("forfeitedBy").isNull, "forfeitedBy 키가 있고 값이 null 이어야 한다")
+        val p = data.path("participants")[1]
+        assertKeys(participantKeys, p, "ParticipantDto (대기자)")
+        assertTrue(data.path("ruleSentence").isNull, "ruleSentence 키가 있고 값이 null 이어야 한다 — 앱이 이 값으로 행 표시를 정한다")
+        listOf("profileImageUrl", "mission", "signature", "signedAt", "outcome", "verification").forEach {
+            assertTrue(p.path(it).isNull, "$it 키가 있고 값이 null 이어야 한다")
+        }
+        val raw = mapper.writeValueAsString(ChallengeDetailResponse(detailData().copy(participants = listOf(waiting))))
+        assertTrue(raw.contains(""""verification":null"""), "원문에 verification 이 null 값으로 남아야 한다")
+        assertTrue(raw.contains(""""outcome":null"""), "원문에 outcome 이 null 값으로 남아야 한다")
     }
 
     /**
-     * 기권 응답 5필드 (challenge-forfeit 계약 §1).
-     *
-     * 🔴 `myResult` 는 오늘 **항상 `LOSE`** 라 *"상수를 왜 보내나"* 라는 말이 나올 수 있는 필드다.
-     * 지우면 앱이 `result` 를 역할로 뒤집거나 *"기권했으니 졌다"* 를 앱에 심게 되고, 그게
-     * `challenge-result` 가 `myResult` 를 신설하며 막았던 사본이다 — **지우지 마라.**
+     * 🔴 삭제된 키가 **되살아나지 않는다** — 하위 호환 없음 방침에서 옛 키가 남으면 앱이 어느 쪽을 믿을지 고르게 된다
+     * (같은 사실의 두 출처). 상세의 `me`·`opponent`·`myResult`·`forfeitedBy`, 계약서 서명 4필드.
      */
     @Test
-    fun `ForfeitChallengeResponse - 기권 확정 5필드`() {
+    fun `상세에서 삭제된 옛 키가 나가지 않는다`() {
+        val data = dataOf(ChallengeDetailResponse(detailData()))
+        listOf("me", "opponent", "myResult", "forfeitedBy").forEach {
+            assertTrue(!data.has(it), "상세에 삭제된 키 $it 가 다시 나간다")
+        }
+        listOf("mySignature", "mySignedAt", "opponentSignature", "opponentSignedAt").forEach {
+            assertTrue(!data.path("contract").has(it), "계약서에 삭제된 키 $it 가 다시 나간다")
+        }
+    }
+
+    /**
+     * 기권 응답 4필드 (challenge-forfeit 계약 §1 → group-challenge 계약 §7).
+     *
+     * 🔴 역할 기준 `result` 는 **삭제**됐다(N명에서 정의되지 않는다). `completedAt` 은 진행 중 그룹에서 null 이라
+     * 키가 남는지까지 본다.
+     */
+    @Test
+    fun `ForfeitChallengeResponse - 기권 확정 4필드`() {
         val data = dataOf(
             ForfeitChallengeResponse(
                 ForfeitChallengeData(
                     challengeId = 1001L,
                     status = ChallengeStatus.COMPLETED,
-                    result = ChallengeResult.OPPONENT_WIN,
                     myResult = Outcome.LOSE,
                     completedAt = LocalDateTime.of(2026, 9, 5, 14, 23, 11),
                 ),
             ),
         )
-        assertKeys(
-            setOf("challengeId", "status", "result", "myResult", "completedAt"),
-            data,
-            "ForfeitChallengeData",
-        )
+        assertKeys(setOf("challengeId", "status", "myResult", "completedAt"), data, "ForfeitChallengeData")
+        assertTrue(!data.has("result"), "삭제된 역할 기준 result 가 다시 나간다")
         // ADR-0010 — `T` 도 `Z` 도 오프셋도 밀리초도 없다. 모바일 파서가 `T` 를 받으면 실패한다.
         assertEquals("2026-09-05 14:23:11", data.path("completedAt").asText(), "completedAt 표기")
-        assertEquals("COMPLETED", data.path("status").asText(), "기권은 즉시 확정이다")
+
+        val continuing = dataOf(
+            ForfeitChallengeResponse(ForfeitChallengeData(1002L, ChallengeStatus.IN_PROGRESS, Outcome.LOSE, completedAt = null)),
+        )
+        assertEquals("IN_PROGRESS", continuing.path("status").asText())
+        assertTrue(continuing.path("completedAt").isNull, "진행 중 그룹 기권 — completedAt 키가 있고 값이 null 이어야 한다")
     }
 
-    // ─── verification (challenge-verification) ───────────────────
+    // ─── verification (challenge-verification → 상세 participants[].verification) ──
 
     @Test
     fun `SubmitVerificationResponse - 제출 확정 3필드`() {
@@ -743,139 +776,136 @@ class WireShapeContractTest {
         assertEquals("2026-08-14 15:32:10", data.path("verifiedAt").asText())
     }
 
+    /** 인증 5필드는 삭제된 인증 현황 API 의 `me`/`opponent` 와 같은 모양으로 참가자 안에 실린다(계약 §6). */
+    private fun verificationOf(v: PartyVerificationDto): JsonNode =
+        dataOf(ChallengeDetailResponse(detailData().copy(participants = listOf(participantDto().copy(verification = v)))))
+            .path("participants").first().path("verification")
+
+    private val verificationKeys = setOf("status", "photoUrl", "verifiedAt", "photoDeleted", "aiReason")
+
     @Test
-    fun `ChallengeVerificationsResponse - 양측 인증 현황`() {
-        val data = dataOf(ChallengeVerificationsResponse(verificationsData()))
-        assertKeys(setOf("challengeId", "me", "opponent"), data, "ChallengeVerificationsData")
-        assertKeys(
-            setOf("status", "photoUrl", "verifiedAt", "photoDeleted", "aiReason"),
-            data.path("me"),
-            "PartyVerificationDto",
-        )
-        assertEquals("2026-08-14 15:32:10", data.path("me").path("verifiedAt").asText())
+    fun `PartyVerificationDto - 참가자 안의 인증 5필드`() {
+        val v = verificationOf(verifiedDto())
+        assertKeys(verificationKeys, v, "PartyVerificationDto")
+        assertEquals("2026-08-14 15:32:10", v.path("verifiedAt").asText())
+        assertEquals("/api/v1/challenges/7/photos/1", v.path("photoUrl").asText())
     }
 
     /**
-     * `photoDeleted` 는 **non-null Boolean 이고 기본이 `false`** 다 (mypage T-B1 부록 A —
-     * challenge-verification 계약의 additive 변경).
-     *
-     * 🔴 값까지 보는 이유: 이 필드가 `true` 로 새면 앱이 정상 사진 자리를 *"탈퇴로 삭제됨"* 으로
-     * 그린다. 그리고 **키가 사라지면 모바일 `Boolean` 에 기본값이 없어 파싱이 터진다** —
-     * nullable 이 아니라서 `@JsonInclude` 류의 설정 변화에 오히려 더 약하다.
+     * `photoDeleted` 는 **non-null Boolean 이고 기본이 `false`** 다 (mypage T-B1 부록 A).
+     * 🔴 키가 사라지면 모바일 `Boolean` 에 기본값이 없어 파싱이 터진다.
      */
     @Test
     fun `PartyVerificationDto - photoDeleted 는 키가 있고 기본이 false 다`() {
-        val response = ChallengeVerificationsResponse(verificationsData())
-        val data = dataOf(response)
-
-        assertTrue(data.path("me").path("photoDeleted").isBoolean, "photoDeleted 는 Boolean 이어야 한다")
-        assertEquals(false, data.path("me").path("photoDeleted").asBoolean())
-        assertEquals(false, data.path("opponent").path("photoDeleted").asBoolean())
-        assertTrue(
-            mapper.writeValueAsString(response).contains(""""photoDeleted":false"""),
-            "원문에 photoDeleted 키가 false 로 남아 있어야 한다",
-        )
+        val v = verificationOf(verifiedDto())
+        assertTrue(v.path("photoDeleted").isBoolean, "photoDeleted 는 Boolean 이어야 한다")
+        assertEquals(false, v.path("photoDeleted").asBoolean())
+        assertEquals(false, verificationOf(pendingDto()).path("photoDeleted").asBoolean())
     }
 
     /** 탈퇴로 사진이 지워진 쪽은 `photoUrl = null` 인 채 `photoDeleted = true` 로 나간다. */
     @Test
     fun `PartyVerificationDto - 탈퇴로 지워진 사진은 photoUrl null 에 photoDeleted true 다`() {
-        val response = ChallengeVerificationsResponse(
-            verificationsData().copy(
-                me = verificationsData().me.copy(photoUrl = null, photoDeleted = true),
-            ),
-        )
-        val me = dataOf(response).path("me")
+        val v = verificationOf(verifiedDto().copy(photoUrl = null, photoDeleted = true))
 
-        assertEquals("VERIFIED", me.path("status").asText(), "탈퇴는 row 를 보존한다 — status 는 그대로다")
-        assertTrue(me.path("photoUrl").isNull, "key 가 지워졌으므로 경로도 null 이다")
-        assertEquals(true, me.path("photoDeleted").asBoolean())
+        assertEquals("VERIFIED", v.path("status").asText(), "탈퇴는 row 를 보존한다 — status 는 그대로다")
+        assertTrue(v.path("photoUrl").isNull, "key 가 지워졌으므로 경로도 null 이다")
+        assertEquals(true, v.path("photoDeleted").asBoolean())
     }
 
-    /**
-     * 🔴 아직 인증하지 않은 쪽은 두 필드가 전부 `null` 이다. **키는 남아야 한다** —
-     * `@JsonInclude(NON_NULL)` 이 켜지면 모바일 실패 모드가 조용히 바뀐다 (#24 와 같은 축).
-     *
-     * 키 부재와 값 null 은 모바일에서 서로 다른 예외라 **원문에 `"photoUrl":null` 이 실제로
-     * 있는지**까지 본다 (#24 선례).
-     */
+    /** 🔴 아직 인증하지 않은 쪽은 두 필드가 전부 `null` 이다. **키는 남아야 한다**(#24 와 같은 축). */
     @Test
     fun `PENDING 인 쪽도 photoUrl 키가 null 로 남는다`() {
-        val response = ChallengeVerificationsResponse(verificationsData())
-        val opponent = dataOf(response).path("opponent")
-
-        assertKeys(
-            setOf("status", "photoUrl", "verifiedAt", "photoDeleted", "aiReason"),
-            opponent,
-            "PartyVerificationDto (PENDING)",
+        val v = verificationOf(pendingDto())
+        assertKeys(verificationKeys, v, "PartyVerificationDto (PENDING)")
+        assertTrue(v.path("photoUrl").isNull, "photoUrl 키가 있고 값이 null 이어야 한다")
+        assertTrue(v.path("verifiedAt").isNull)
+        assertTrue(v.path("aiReason").isNull, "aiReason 키가 있고 값이 null 이어야 한다")
+        val raw = mapper.writeValueAsString(
+            ChallengeDetailResponse(detailData().copy(participants = listOf(participantDto().copy(verification = pendingDto())))),
         )
-        assertTrue(opponent.path("photoUrl").isNull, "photoUrl 키가 있고 값이 null 이어야 한다")
-        assertTrue(opponent.path("verifiedAt").isNull)
-        assertTrue(opponent.path("aiReason").isNull, "aiReason 키가 있고 값이 null 이어야 한다")
-        assertTrue(
-            mapper.writeValueAsString(response).contains(""""photoUrl":null"""),
-            "원문에 photoUrl 키가 null 값으로 남아 있어야 한다",
-        )
-        assertTrue(
-            mapper.writeValueAsString(response).contains(""""aiReason":null"""),
-            "원문에 aiReason 키가 null 값으로 남아 있어야 한다",
-        )
+        assertTrue(raw.contains(""""photoUrl":null"""), "원문에 photoUrl 키가 null 값으로 남아 있어야 한다")
+        assertTrue(raw.contains(""""aiReason":null"""), "원문에 aiReason 키가 null 값으로 남아 있어야 한다")
     }
 
-    /**
-     * 🔴 **AI 반려는 `status = FAILED` 에 사유와 사진 경로가 함께 나간다** (ai-verification).
-     *
-     * 이 조합이 이 feature 가 wire 에 만든 **유일한 새 상태**다. 예전에는 `FAILED` 면 `photoUrl`
-     * 이 항상 null 이었으므로(미제출로 마감), **앱이 그 낡은 규칙을 코드에 굳혀 두면 반려된
-     * 사진을 안 그린다.** 계약이 이 조합을 허용한다는 것을 shape 으로 못박는다.
-     */
+    /** 🔴 **AI 반려는 `status = FAILED` 에 사유와 사진 경로가 함께 나간다** (ai-verification). */
     @Test
     fun `PartyVerificationDto - AI 반려는 FAILED 에 사유와 사진 경로가 함께 나간다`() {
-        val response = ChallengeVerificationsResponse(
-            verificationsData().copy(
-                me = verificationsData().me.copy(
-                    status = VerificationStatus.FAILED,
-                    aiReason = "책상 위 커피잔 사진으로, 미션(주 3회 운동) 수행 증거로 보기 어려워요.",
-                ),
+        val v = verificationOf(
+            verifiedDto().copy(
+                status = VerificationStatus.FAILED,
+                aiReason = "책상 위 커피잔 사진으로, 미션(주 3회 운동) 수행 증거로 보기 어려워요.",
             ),
         )
-        val me = dataOf(response).path("me")
 
-        assertEquals("FAILED", me.path("status").asText())
-        assertTrue(me.path("aiReason").isTextual, "반려 사유가 문자열로 나가야 한다")
+        assertEquals("FAILED", v.path("status").asText())
+        assertTrue(v.path("aiReason").isTextual, "반려 사유가 문자열로 나가야 한다")
         assertTrue(
-            !me.path("photoUrl").isNull,
+            !v.path("photoUrl").isNull,
             "반려돼도 사진 경로는 남는다 — 판정의 근거를 숨기면 사용자가 무엇이 반려됐는지 못 본다",
         )
-        assertEquals(false, me.path("photoDeleted").asBoolean(), "반려는 삭제가 아니다")
+        assertEquals(false, v.path("photoDeleted").asBoolean(), "반려는 삭제가 아니다")
     }
 
     // ─── fixtures ────────────────────────────────────────────────
 
-    private fun verificationsData() = ChallengeVerificationsData(
-        challengeId = 7L,
-        me = PartyVerificationDto(
-            status = VerificationStatus.VERIFIED,
-            photoUrl = "/api/v1/challenges/7/photos/challenger",
-            verifiedAt = LocalDateTime.of(2026, 8, 14, 15, 32, 10),
-            // 정상 사용자 — 사진이 살아 있다. 탈퇴 케이스는 별도 테스트에서 copy 로 만든다.
-            photoDeleted = false,
-            // 통과했거나 판별 전이다. 반려 케이스는 별도 테스트에서 copy 로 만든다.
-            aiReason = null,
-        ),
-        opponent = PartyVerificationDto(
-            status = VerificationStatus.PENDING,
-            photoUrl = null,
-            verifiedAt = null,
-            photoDeleted = false,
-            aiReason = null,
-        ),
+    private val detailKeys = setOf(
+        "challengeId", "status", "challengeDate", "deadline", "betContent",
+        "rejectRule", "ruleSentence", "canStartNow", "participants", "contract",
+    )
+
+    private val participantKeys = setOf(
+        "userId", "nickname", "profileImageUrl", "isMe", "isChallenger", "response",
+        "mission", "signature", "signedAt", "forfeited", "outcome", "verification",
+    )
+
+    private val memberKeys = setOf("userId", "nickname", "profileImageUrl", "isChallenger", "response")
+
+    private fun memberDto() = MemberDto(
+        userId = 43L,
+        nickname = "지연",
+        profileImageUrl = null,
+        isChallenger = false,
+        response = ParticipantResponse.WAITING,
+    )
+
+    private fun verifiedDto() = PartyVerificationDto(
+        status = VerificationStatus.VERIFIED,
+        photoUrl = "/api/v1/challenges/7/photos/1",
+        verifiedAt = LocalDateTime.of(2026, 8, 14, 15, 32, 10),
+        // 정상 사용자 — 사진이 살아 있다. 탈퇴 케이스는 별도 테스트에서 copy 로 만든다.
+        photoDeleted = false,
+        // 통과했거나 판별 전이다. 반려 케이스는 별도 테스트에서 copy 로 만든다.
+        aiReason = null,
+    )
+
+    private fun pendingDto() = PartyVerificationDto(
+        status = VerificationStatus.PENDING,
+        photoUrl = null,
+        verifiedAt = null,
+        photoDeleted = false,
+        aiReason = null,
+    )
+
+    private fun participantDto() = ParticipantDto(
+        userId = 1L,
+        nickname = "이우건",
+        profileImageUrl = "https://cdn/u/1.jpg",
+        isMe = true,
+        isChallenger = true,
+        response = ParticipantResponse.SIGNED,
+        mission = "운동",
+        signature = """{"v":1,"g":1000,"s":[[1,2]]}""",
+        signedAt = LocalDateTime.of(2026, 8, 3, 11, 20),
+        forfeited = false,
+        outcome = null,
+        verification = verifiedDto(),
     )
 
     // ─── friend-record ───────────────────────────────────────────
 
     @Test
-    fun `FriendRecordResponse - friend 3필드 + score 4값 + ongoing 7필드 (미션 null 이어도 키가 남는다)`() {
+    fun `FriendRecordResponse - friend 3필드 + score 4값 + ongoing 9필드 (미션 null 이어도 키가 남는다)`() {
         val response = FriendRecordResponse(
             FriendRecordData(
                 friend = FriendProfileDto(userId = 42L, nickname = "수아", profileImageUrl = null),
@@ -885,10 +915,12 @@ class WireShapeContractTest {
                         challengeId = 33L,
                         status = ChallengeStatus.PENDING,
                         sentByMe = false,
+                        myResponse = ParticipantResponse.WAITING,
                         deadline = LocalDateTime.of(2026, 11, 23, 0, 0),
                         myMission = null,
                         friendMission = "물 2L 마시기",
                         bet = "밥 사기",
+                        participantCount = 3,
                     ),
                 ),
             ),
@@ -900,7 +932,7 @@ class WireShapeContractTest {
 
         val card = data.path("ongoing").first()
         assertKeys(
-            setOf("challengeId", "status", "sentByMe", "deadline", "myMission", "friendMission", "bet"),
+            setOf("challengeId", "status", "sentByMe", "myResponse", "deadline", "myMission", "friendMission", "bet", "participantCount"),
             card,
             "FriendOngoingDto",
         )
@@ -912,7 +944,7 @@ class WireShapeContractTest {
     }
 
     @Test
-    fun `FriendChallengesResponse - 목록 3키 + 카드 6필드, 끝 페이지도 nextChallengeId 키가 남는다`() {
+    fun `FriendChallengesResponse - 목록 3키 + 카드 7필드, 끝 페이지도 nextChallengeId 키가 남는다`() {
         val response = FriendChallengesResponse(
             FriendChallengesData(
                 challenges = listOf(
@@ -923,6 +955,7 @@ class WireShapeContractTest {
                         friendMission = "책 30페이지",
                         bet = "커피 사기",
                         myResult = Outcome.BOTH_LOSE,
+                        participantCount = 3,
                     ),
                 ),
                 nextChallengeId = null,
@@ -936,7 +969,7 @@ class WireShapeContractTest {
 
         val card = data.path("challenges").first()
         assertKeys(
-            setOf("challengeId", "challengeDate", "myMission", "friendMission", "bet", "myResult"),
+            setOf("challengeId", "challengeDate", "myMission", "friendMission", "bet", "myResult", "participantCount"),
             card,
             "FriendChallengeDto",
         )
@@ -948,22 +981,14 @@ class WireShapeContractTest {
     private fun detailData() = ChallengeDetailData(
         challengeId = 7L,
         status = ChallengeStatus.IN_PROGRESS,
-        // IN_PROGRESS 이므로 null 이다 — `status == COMPLETED ⟺ myResult != null` (계약 §1).
-        myResult = null,
-        // 기권 없이 진행 중이다 — null 이어도 키는 나간다 (challenge-forfeit).
-        forfeitedBy = null,
         challengeDate = "2026-08-03",
         deadline = LocalDateTime.of(2026, 8, 4, 0, 0),
         betContent = "커피 사기",
-        me = MyPartyDto("이우건", null, "운동"),
-        opponent = PartyDto(14L, "테스터1", null, "독서"),
-        contract = ContractDto(
-            content = "본문",
-            isFinalized = true,
-            mySignature = """{"v":1,"g":1000,"s":[[1,2]]}""",
-            mySignedAt = LocalDateTime.of(2026, 8, 3, 11, 20),
-            opponentSignature = """{"v":1,"g":1000,"s":[[3,4]]}""",
-            opponentSignedAt = LocalDateTime.of(2026, 8, 3, 11, 25),
-        ),
+        rejectRule = RejectRule.CANCEL_ALL,
+        // 2명 — 본문에 규칙 문장이 없다. null 이어도 키는 남는다(아래 null 테스트).
+        ruleSentence = null,
+        canStartNow = false,
+        participants = listOf(participantDto()),
+        contract = ContractDto(content = "본문", isFinalized = true),
     )
 }

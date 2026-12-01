@@ -2,9 +2,11 @@ package com.lwg.challenge.service.notification
 
 import com.lwg.challenge.core.time.KstTime
 import com.lwg.challenge.domain.challenge.Challenge
+import com.lwg.challenge.domain.challenge.oneOnOne
 import com.lwg.challenge.domain.challenge.ChallengeRepository
 import com.lwg.challenge.domain.challenge.ChallengeStatus
-import com.lwg.challenge.domain.challenge.ReceivedChallenge
+import com.lwg.challenge.domain.challenge.ParticipantResponse
+import com.lwg.challenge.domain.challenge.ParticipantRole
 import com.lwg.challenge.domain.notification.Notification
 import com.lwg.challenge.domain.notification.NotificationRepository
 import com.lwg.challenge.domain.notification.NotificationType
@@ -493,7 +495,7 @@ class NotificationQueryServiceTest {
         opponentId: Long,
         deadline: LocalDateTime,
         status: ChallengeStatus = ChallengeStatus.PENDING,
-    ) = Challenge(
+    ) = oneOnOne(
         id = id,
         challengerId = 99L,
         opponentId = opponentId,
@@ -622,10 +624,11 @@ class NotificationQueryServiceTest {
             lastOpponentId = opponentId
             lastIds = ids.toSet()
             lastNow = now
-            // 실제 JPQL 과 같은 조건 3개. 저장소에 없는 id(= 삭제됨)는 자연히 빠진다.
+            // 실제 JPQL 과 같은 조건. 저장소에 없는 id(= 삭제됨)는 자연히 빠진다.
             return store.values
                 .filter {
-                    it.opponentId == opponentId &&
+                    it.participantOf(opponentId)
+                        ?.let { p -> p.role == ParticipantRole.OPPONENT && p.response == ParticipantResponse.WAITING } == true &&
                         it.id in ids &&
                         it.status == ChallengeStatus.PENDING &&
                         it.deadline > now
@@ -655,8 +658,11 @@ class NotificationQueryServiceTest {
         /** 알림 조회는 기권 경로가 아니다 — 부르면 그게 버그다. */
         override fun findByIdForUpdate(id: Long): Challenge? = error("알림 조회가 기권용 잠금 조회를 썼다")
 
-        override fun findReceivedPending(opponentId: Long, now: LocalDateTime): List<ReceivedChallenge> =
+        override fun findReceivedPending(opponentId: Long, now: LocalDateTime): List<Challenge> =
             error("알림 조회가 받은 도전장 목록을 읽었다 — 필요한 것은 id 집합뿐이다")
+
+        override fun findWaitingByUser(userId: Long, now: LocalDateTime): List<Challenge> =
+            error("알림 조회가 시작 대기 목록을 읽었다")
 
         override fun findDueByStatus(statuses: Collection<ChallengeStatus>, now: LocalDateTime): List<Challenge> =
             error("알림 조회가 배치 판정 대상을 읽었다")

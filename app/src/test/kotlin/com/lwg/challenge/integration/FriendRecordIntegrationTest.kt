@@ -5,8 +5,9 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import com.lwg.challenge.core.auth.JwtTokenProvider
 import com.lwg.challenge.core.time.KstTime
 import com.lwg.challenge.domain.challenge.Challenge
+import com.lwg.challenge.domain.challenge.oneOnOne
 import com.lwg.challenge.domain.challenge.ChallengeRepository
-import com.lwg.challenge.domain.challenge.ChallengeResult
+import com.lwg.challenge.domain.challenge.PairResult
 import com.lwg.challenge.domain.challenge.ChallengeStatus
 import com.lwg.challenge.domain.friend.FriendshipStatus
 import com.lwg.challenge.domain.user.UserStatus
@@ -151,11 +152,11 @@ class FriendRecordIntegrationTest {
                 challenger = if (mine) me else friend,
                 opponent = if (mine) friend else me,
                 date = LocalDate.of(2026, 11, 30).minusDays(i.toLong()),
-                result = ChallengeResult.DRAW,
+                result = PairResult.DRAW,
             )
         }
         // 다른 친구와의 건·진행 중 건은 목록에 들어오지 않는다
-        completed(challenger = me, opponent = other, date = LocalDate.of(2026, 11, 1), result = ChallengeResult.DRAW)
+        completed(challenger = me, opponent = other, date = LocalDate.of(2026, 11, 1), result = PairResult.DRAW)
         seedChallenge(me, friend, LocalDate.of(2026, 12, 1), ChallengeStatus.IN_PROGRESS, result = null)
 
         val first = dataOf(challengesOf(friend, size = 2))
@@ -182,19 +183,19 @@ class FriendRecordIntegrationTest {
     fun `스코어 - 양방향 시드가 내 관점으로 집계되고 4값 합이 목록 전체 건수와 같다`() {
         var day = 0L
         fun d() = LocalDate.of(2026, 9, 1).plusDays(day++)
-        completed(me, friend, d(), ChallengeResult.CHALLENGER_WIN) // 내 승
-        completed(friend, me, d(), ChallengeResult.OPPONENT_WIN) // 내 승
-        completed(friend, me, d(), ChallengeResult.CHALLENGER_WIN) // 친구 승
-        completed(me, friend, d(), ChallengeResult.DRAW)
-        completed(friend, me, d(), ChallengeResult.BOTH_LOSE)
-        completed(me, friend, d(), ChallengeResult.BOTH_LOSE)
+        completed(me, friend, d(), PairResult.CHALLENGER_WIN) // 내 승
+        completed(friend, me, d(), PairResult.OPPONENT_WIN) // 내 승
+        completed(friend, me, d(), PairResult.CHALLENGER_WIN) // 친구 승
+        completed(me, friend, d(), PairResult.DRAW)
+        completed(friend, me, d(), PairResult.BOTH_LOSE)
+        completed(me, friend, d(), PairResult.BOTH_LOSE)
         // 기권 건 — COMPLETED + result 라 그대로 센다 (내가 기권 → 친구 승)
-        val forfeit = completed(me, friend, d(), ChallengeResult.OPPONENT_WIN)
+        val forfeit = completed(me, friend, d(), PairResult.OPPONENT_WIN)
         jdbcTemplate.update("UPDATE challenge_participants SET forfeited = TRUE WHERE challenge_id = ? AND user_id = ?", forfeit, me)
         // 세지 않는 것들
         seedChallenge(me, friend, d(), ChallengeStatus.REJECTED, result = null)
         seedChallenge(friend, me, d(), ChallengeStatus.EXPIRED, result = null)
-        completed(me, other, d(), ChallengeResult.CHALLENGER_WIN)
+        completed(me, other, d(), PairResult.CHALLENGER_WIN)
 
         val score = dataOf(recordOf(friend)).path("score")
         assertEquals(2, score.path("myWins").asInt())
@@ -214,9 +215,9 @@ class FriendRecordIntegrationTest {
 
     @Test
     fun `스코어 - 친구 쪽에서 보면 승패가 뒤집힌다`() {
-        completed(me, friend, LocalDate.of(2026, 9, 1), ChallengeResult.CHALLENGER_WIN)
-        completed(friend, me, LocalDate.of(2026, 9, 2), ChallengeResult.OPPONENT_WIN)
-        completed(friend, me, LocalDate.of(2026, 9, 3), ChallengeResult.CHALLENGER_WIN)
+        completed(me, friend, LocalDate.of(2026, 9, 1), PairResult.CHALLENGER_WIN)
+        completed(friend, me, LocalDate.of(2026, 9, 2), PairResult.OPPONENT_WIN)
+        completed(friend, me, LocalDate.of(2026, 9, 3), PairResult.CHALLENGER_WIN)
 
         val mine = dataOf(recordOf(friend, asUser = me)).path("score")
         val theirs = dataOf(recordOf(me, asUser = friend)).path("score")
@@ -237,7 +238,7 @@ class FriendRecordIntegrationTest {
         // 마감 지난 PENDING — DB 에는 PENDING 그대로 남아 있다 (lazy expiry)
         seedChallenge(me, friend, today.minusDays(2), ChallengeStatus.PENDING, result = null, opponentMission = null)
         seedChallenge(me, friend, today.plusDays(5), ChallengeStatus.REJECTED, result = null)
-        completed(me, friend, today.minusDays(5), ChallengeResult.DRAW)
+        completed(me, friend, today.minusDays(5), PairResult.DRAW)
 
         val ongoing = dataOf(recordOf(friend)).path("ongoing")
 
@@ -321,7 +322,7 @@ class FriendRecordIntegrationTest {
         return objectMapper.readTree(body)
     }
 
-    private fun completed(challenger: Long, opponent: Long, date: LocalDate, result: ChallengeResult): Long =
+    private fun completed(challenger: Long, opponent: Long, date: LocalDate, result: PairResult): Long =
         seedChallenge(challenger, opponent, date, ChallengeStatus.COMPLETED, result)
 
     private fun seedChallenge(
@@ -329,10 +330,10 @@ class FriendRecordIntegrationTest {
         opponent: Long,
         date: LocalDate,
         status: ChallengeStatus,
-        result: ChallengeResult?,
+        result: PairResult?,
         opponentMission: String? = "상대 미션",
     ): Long = challengeRepository.save(
-        Challenge(
+        oneOnOne(
             id = null,
             challengerId = challenger,
             opponentId = opponent,

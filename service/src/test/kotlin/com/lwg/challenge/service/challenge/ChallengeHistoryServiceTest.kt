@@ -1,11 +1,12 @@
 package com.lwg.challenge.service.challenge
 
+import com.lwg.challenge.domain.challenge.opponentId
 import com.lwg.challenge.domain.challenge.Challenge
+import com.lwg.challenge.domain.challenge.oneOnOne
 import com.lwg.challenge.domain.challenge.ChallengeRepository
-import com.lwg.challenge.domain.challenge.ChallengeResult
+import com.lwg.challenge.domain.challenge.PairResult
 import com.lwg.challenge.domain.challenge.ChallengeStatus
 import com.lwg.challenge.domain.challenge.Outcome
-import com.lwg.challenge.domain.challenge.ReceivedChallenge
 import com.lwg.challenge.domain.common.ResponseCode
 import com.lwg.challenge.domain.common.exception.SnackbarException
 import com.lwg.challenge.domain.user.User
@@ -333,7 +334,7 @@ class ChallengeHistoryServiceTest {
     @Test
     fun `내가 challenger 면 CHALLENGER_WIN 이 WIN 이다`() {
         challenges.put(
-            completed(id = 140L, challengerId = me, date = LocalDate.of(2026, 8, 5), result = ChallengeResult.CHALLENGER_WIN),
+            completed(id = 140L, challengerId = me, date = LocalDate.of(2026, 8, 5), result = PairResult.CHALLENGER_WIN),
         )
 
         assertEquals(Outcome.WIN, service.getHistories(me, thisMonth).histories.single().myResult)
@@ -344,7 +345,7 @@ class ChallengeHistoryServiceTest {
         // 🔴 위 케이스와 **row 가 동일**하다. 조회자만 다르다 — 같은 데이터가 시점에 따라
         //    반대로 읽힌다는 것이 이 필드의 존재 이유다.
         challenges.put(
-            completed(id = 140L, challengerId = other, date = LocalDate.of(2026, 8, 5), result = ChallengeResult.CHALLENGER_WIN),
+            completed(id = 140L, challengerId = other, date = LocalDate.of(2026, 8, 5), result = PairResult.CHALLENGER_WIN),
         )
 
         assertEquals(Outcome.LOSE, service.getHistories(me, thisMonth).histories.single().myResult)
@@ -357,7 +358,7 @@ class ChallengeHistoryServiceTest {
     @Test
     fun `BOTH_LOSE 는 양쪽 모두에게 BOTH_LOSE 다`() {
         challenges.put(
-            completed(id = 150L, challengerId = me, date = LocalDate.of(2026, 8, 6), result = ChallengeResult.BOTH_LOSE),
+            completed(id = 150L, challengerId = me, date = LocalDate.of(2026, 8, 6), result = PairResult.BOTH_LOSE),
         )
 
         assertEquals(Outcome.BOTH_LOSE, service.getHistories(me, thisMonth).histories.single().myResult)
@@ -367,7 +368,7 @@ class ChallengeHistoryServiceTest {
     @Test
     fun `DRAW 도 양쪽 모두에게 DRAW 다`() {
         challenges.put(
-            completed(id = 151L, challengerId = me, date = LocalDate.of(2026, 8, 6), result = ChallengeResult.DRAW),
+            completed(id = 151L, challengerId = me, date = LocalDate.of(2026, 8, 6), result = PairResult.DRAW),
         )
 
         assertEquals(Outcome.DRAW, service.getHistories(me, thisMonth).histories.single().myResult)
@@ -379,14 +380,14 @@ class ChallengeHistoryServiceTest {
     @Test
     fun `내가 opponent 면 미션이 내 시점으로 뒤집힌다`() {
         challenges.put(
-            completed(id = 160L, challengerId = other, date = LocalDate.of(2026, 8, 7), result = ChallengeResult.OPPONENT_WIN),
+            completed(id = 160L, challengerId = other, date = LocalDate.of(2026, 8, 7), result = PairResult.OPPONENT_WIN),
         )
 
         val view = service.getHistories(me, thisMonth).histories.single()
 
         assertEquals("상대 미션", view.myMission)
-        assertEquals("챌린저 미션", view.opponentMission)
-        assertEquals("민수", view.opponentNickname)
+        assertEquals("챌린저 미션", view.others.single().mission)
+        assertEquals("민수", view.others.single().nickname)
         assertEquals("커피 사기", view.bet)
         assertEquals(Outcome.WIN, view.myResult, "내가 opponent 인데 OPPONENT_WIN 이면 내 승리다")
     }
@@ -401,7 +402,7 @@ class ChallengeHistoryServiceTest {
         users.put(user(other, "탈퇴한 사용자", status = UserStatus.DELETED))
         challenges.put(completed(id = 170L, challengerId = me, date = LocalDate.of(2026, 8, 8)))
 
-        assertEquals("탈퇴한 사용자", service.getHistories(me, thisMonth).histories.single().opponentNickname)
+        assertEquals("탈퇴한 사용자", service.getHistories(me, thisMonth).histories.single().others.single().nickname)
     }
 
     /** row 자체가 없는 것은 탈퇴가 아니라 데이터 이상이다 — 그때만 fallback 이 걸린다. */
@@ -410,7 +411,7 @@ class ChallengeHistoryServiceTest {
         challenges.put(completed(id = 171L, challengerId = me, date = LocalDate.of(2026, 8, 8)))
         users.clear()
 
-        assertEquals("(알 수 없음)", service.getHistories(me, thisMonth).histories.single().opponentNickname)
+        assertEquals("(알 수 없음)", service.getHistories(me, thisMonth).histories.single().others.single().nickname)
     }
 
     /**
@@ -441,7 +442,7 @@ class ChallengeHistoryServiceTest {
     fun `내가 당사자가 아닌 챌린지는 보이지도 하한을 밀지도 않는다`() {
         val stranger = 99L
         challenges.put(
-            completed(id = 200L, challengerId = stranger, date = LocalDate.of(2026, 1, 9)).copy(opponentId = 98L),
+            completed(id = 200L, challengerId = stranger, date = LocalDate.of(2026, 1, 9), opponentId = 98L),
         )
         challenges.put(completed(id = 201L, challengerId = me, date = LocalDate.of(2026, 8, 9)))
 
@@ -475,18 +476,20 @@ class ChallengeHistoryServiceTest {
         id: Long,
         challengerId: Long,
         date: LocalDate,
-        result: ChallengeResult = ChallengeResult.CHALLENGER_WIN,
-        completedAt: LocalDateTime = date.plusDays(1).atTime(0, 5),
-    ) = Challenge(
+        result: PairResult? = PairResult.CHALLENGER_WIN,
+        completedAt: LocalDateTime? = date.plusDays(1).atTime(0, 5),
+        opponentId: Long = if (challengerId == me) other else me,
+        status: ChallengeStatus = ChallengeStatus.COMPLETED,
+    ) = oneOnOne(
         id = id,
         challengerId = challengerId,
-        opponentId = if (challengerId == me) other else me,
+        opponentId = opponentId,
         challengerMission = "챌린저 미션",
         opponentMission = "상대 미션",
         betContent = "커피 사기",
         challengeDate = date,
         deadline = date.plusDays(1).atStartOfDay(),
-        status = ChallengeStatus.COMPLETED,
+        status = status,
         result = result,
         createdAt = date.atTime(9, 0),
         completedAt = completedAt,
@@ -498,7 +501,10 @@ class ChallengeHistoryServiceTest {
         challengerId: Long,
         status: ChallengeStatus,
         date: LocalDate = LocalDate.of(2026, 8, 15),
-    ) = completed(id, challengerId, date).copy(
+    ) = completed(
+        id,
+        challengerId,
+        date,
         status = status,
         // COMPLETED 가 아니면 판정 결과가 없다 (계약 §1).
         result = null,
@@ -548,7 +554,8 @@ class ChallengeHistoryServiceTest {
         /** 홈 목록 전용 — 이 테스트가 다루는 경로가 아니다 (`ActiveChallengeServiceTest` 소관). */
         override fun findRecentlyCompletedByUser(userId: Long, since: LocalDateTime): List<Challenge> = emptyList()
 
-        override fun findReceivedPending(opponentId: Long, now: LocalDateTime): List<ReceivedChallenge> = emptyList()
+        override fun findReceivedPending(opponentId: Long, now: LocalDateTime): List<Challenge> = emptyList()
+        override fun findWaitingByUser(userId: Long, now: LocalDateTime): List<Challenge> = emptyList()
 
         /** 알림 목록의 `referencePending` 전용 — 보관함 경로는 부르지 않는다. */
         override fun findPendingReceivedIdsIn(

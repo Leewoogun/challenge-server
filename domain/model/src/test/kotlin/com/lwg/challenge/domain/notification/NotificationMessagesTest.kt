@@ -1,7 +1,9 @@
 package com.lwg.challenge.domain.notification
 
+import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
@@ -41,7 +43,7 @@ class NotificationMessagesTest {
     @Test
     fun `발송 가능한 타입은 제목과 본문이 있다`() {
         inScope.forEach { type ->
-            val message = NotificationMessages.of(type, "지연")
+            val message = NotificationMessages.of(type, "지연", group = null)
             assertNotNull(message, "$type 문구가 없다")
             assertTrue(message!!.title.isNotBlank(), "$type 제목이 비었다")
             assertTrue(message.body.isNotBlank(), "$type 본문이 비었다")
@@ -51,7 +53,7 @@ class NotificationMessagesTest {
     @Test
     fun `본문에 상대 닉네임이 들어간다`() {
         inScope.forEach { type ->
-            val body = NotificationMessages.of(type, "지연")!!.body
+            val body = NotificationMessages.of(type, "지연", group = null)!!.body
             assertTrue(body.contains("지연"), "$type 본문에 닉네임이 없다: $body")
         }
     }
@@ -64,7 +66,7 @@ class NotificationMessagesTest {
     fun `아직 트리거가 없는 타입은 null 이다`() {
         val outOfScope = NotificationType.entries.filterNot { it in inScope }
 
-        val unexpected = outOfScope.filter { NotificationMessages.of(it, "지연") != null }
+        val unexpected = outOfScope.filter { NotificationMessages.of(it, "지연", group = null) != null }
 
         assertTrue(
             unexpected.isEmpty(),
@@ -77,8 +79,55 @@ class NotificationMessagesTest {
         // when 이 exhaustive 라 컴파일 시점에 보장되지만, 새 타입이 추가될 때
         // null 분기로 슬쩍 들어가는 것을 눈에 띄게 한다.
         NotificationType.entries.forEach { type ->
-            val message = NotificationMessages.of(type, "지연")
+            val message = NotificationMessages.of(type, "지연", group = null)
             if (type in inScope) assertNotNull(message) else assertNull(message)
+        }
+    }
+
+    // ─── 그룹 변형 (group-challenge 계약 §15) ────────────────────
+
+    /** 🔴 2명 문구는 그룹 기능 이전과 **바이트 동일**이다 — 그룹 변형은 null 일 때 아무것도 바꾸지 않는다. */
+    @Test
+    fun `2명 문구는 그대로다`() {
+        assertEquals(
+            NotificationMessages.Message("영혼의 맹세", "지연과 계약을 하시렵니까?"),
+            NotificationMessages.of(NotificationType.CHALLENGE_REQUEST, "지연", group = null),
+        )
+        assertEquals(
+            NotificationMessages.Message("계약 완료.", "지연님이 수락했습니다"),
+            NotificationMessages.of(NotificationType.CHALLENGE_ACCEPTED, "지연", group = null),
+        )
+        assertEquals(
+            NotificationMessages.Message("ㅠㅠ", "지연님이 도망쳤습니다"),
+            NotificationMessages.of(NotificationType.CHALLENGE_REJECTED, "지연", group = null),
+        )
+    }
+
+    @Test
+    fun `그룹 변형마다 문구가 있고 닉네임과 인원이 들어간다`() {
+        val cases = listOf(
+            NotificationType.CHALLENGE_REQUEST to NotificationMessages.GroupNotice.Invited(4),
+            NotificationType.CHALLENGE_ACCEPTED to NotificationMessages.GroupNotice.SignedWaiting,
+            NotificationType.CHALLENGE_ACCEPTED to NotificationMessages.GroupNotice.ResponseStarted(3),
+            NotificationType.CHALLENGE_REJECTED to NotificationMessages.GroupNotice.RejectedCanceled,
+            NotificationType.CHALLENGE_REJECTED to NotificationMessages.GroupNotice.ResponseStarted(3),
+            NotificationType.CHALLENGE_STARTED to NotificationMessages.GroupNotice.StartedJoined(3),
+            NotificationType.CHALLENGE_STARTED to NotificationMessages.GroupNotice.StartedExcluded,
+        )
+        cases.forEach { (type, group) ->
+            val m = NotificationMessages.of(type, "지연", group)!!
+            assertTrue(m.title.isNotBlank() && m.body.contains("지연"), "$type $group → $m")
+            val size = (group as? NotificationMessages.GroupNotice.Invited)?.size
+                ?: (group as? NotificationMessages.GroupNotice.ResponseStarted)?.size
+                ?: (group as? NotificationMessages.GroupNotice.StartedJoined)?.size
+            if (size != null) assertTrue(m.body.contains("${size}명"), "$type $group 인원이 빠졌다 → ${m.body}")
+        }
+    }
+
+    @Test
+    fun `타입과 맞지 않는 그룹 변형은 호출부 버그라 던진다`() {
+        assertThrows(IllegalStateException::class.java) {
+            NotificationMessages.of(NotificationType.CHALLENGE_REQUEST, "지연", NotificationMessages.GroupNotice.StartedExcluded)
         }
     }
 }

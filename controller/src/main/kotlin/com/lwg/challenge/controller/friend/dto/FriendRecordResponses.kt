@@ -6,6 +6,7 @@ import com.lwg.challenge.controller.common.WIRE_DATE
 import com.lwg.challenge.controller.common.WIRE_DATETIME
 import com.lwg.challenge.domain.challenge.ChallengeStatus
 import com.lwg.challenge.domain.challenge.Outcome
+import com.lwg.challenge.domain.challenge.ParticipantResponse
 import io.swagger.v3.oas.annotations.media.Schema
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -64,6 +65,12 @@ data class FriendOngoingDto(
      */
     @field:Schema(example = "true", description = "내가 신청자인가. PENDING 에서 보낸/받은 도전장을 가른다")
     val sentByMe: Boolean,
+    @field:Schema(
+        example = "WAITING",
+        allowableValues = ["SIGNED", "WAITING"],
+        description = "내 응답 (G27). 탭 목적지: WAITING 이면 맹세 화면, 그 외는 상세. 그룹에선 sentByMe=false 여도 이미 서명했을 수 있다",
+    )
+    val myResponse: ParticipantResponse,
     @field:Schema(example = "2026-11-21 00:00:00", description = "KST 기준 yyyy-MM-dd HH:mm:ss")
     @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = WIRE_DATETIME)
     val deadline: LocalDateTime,
@@ -73,6 +80,8 @@ data class FriendOngoingDto(
     val friendMission: String?,
     @field:Schema(example = "커피 사기")
     val bet: String,
+    @field:Schema(example = "2", description = "나 포함, 거절자 제외 인원. 1:1 = 2 (group-challenge)")
+    val participantCount: Int,
 )
 
 /** GET /api/v1/friends/{friendId}/challenges 응답 — friend-record api-contract §2. */
@@ -115,6 +124,8 @@ data class FriendChallengeDto(
     @field:Schema(example = "커피 사기")
     val bet: String,
     /** `WIN` / `LOSE` / `DRAW` / `BOTH_LOSE` — `BOTH_LOSE` 는 `LOSE` 로 접히지 않는다. */
-    @field:Schema(example = "WIN")
+    @field:Schema(example = "WIN", description = "그 친구와의 **쌍 결과**(G6) — 그룹 판이면 내 그룹 결과와 다를 수 있다")
     val myResult: Outcome,
+    @field:Schema(example = "2", description = "그 판의 서명한 당사자 수. 3 이상이면 카드에 '{n}명 챌린지' 라벨 (group-challenge)")
+    val participantCount: Int,
 )

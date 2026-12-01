@@ -1,6 +1,7 @@
 package com.lwg.challenge.controller.challenge
 
 import com.lwg.challenge.controller.challenge.dto.ChallengeHistoryDto
+import com.lwg.challenge.controller.challenge.dto.ChallengeHistoryOtherDto
 import com.lwg.challenge.controller.challenge.dto.ChallengeHistoryMonthData
 import com.lwg.challenge.controller.challenge.dto.ChallengeHistoryResponse
 import com.lwg.challenge.domain.common.exception.SnackbarException
@@ -55,7 +56,7 @@ class ChallengeHistoryController(
     @GetMapping("/challenges/history")
     @Operation(
         summary = "계약서 보관함 — 한 달치 조회",
-        description = "현재 사용자가 challenger 또는 opponent 인 COMPLETED 챌린지 중 " +
+        description = "현재 사용자가 서명한 당사자인 COMPLETED 챌린지 중 " +
             "`month` 에 귀속된 것을 귀속 날짜 내림차순(같은 날은 id 내림차순)으로 반환한다. " +
             "귀속 날짜 = min(challengeDate, 판정·기권 날짜) — 정상 판정은 challengeDate 의 달, 기권은 기권한 달. " +
             "`month` 를 생략하면 **서버 KST 기준 이번 달**이다 — 앱의 첫 진입이 기기 시계 없이 " +
@@ -133,11 +134,10 @@ class ChallengeHistoryController(
         challengeId = challengeId,
         // challengeDate 는 이미 KST LocalDate (ADR-0010) — 변환 없이 그대로 직렬화된다.
         challengeDate = challengeDate,
-        opponentNickname = opponentNickname,
         myMission = myMission,
-        opponentMission = opponentMission,
+        others = others.map { ChallengeHistoryOtherDto(nickname = it.nickname, mission = it.mission) },
         bet = bet,
-        // 뒤집기는 서비스가 이미 끝냈다 — 역할 기준 원본은 이 응답에 없다 (design §7-④).
+        // 내 시점 결과는 서비스가 이미 정했다 — 역할 기준 원본은 이 응답에 없다 (design §7-④).
         myResult = myResult,
     )
 }

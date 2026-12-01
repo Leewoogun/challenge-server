@@ -99,7 +99,7 @@ class NotificationDispatcher(
         val actorNickname = userRepository.findById(event.actorId)?.nickname
             ?: NotificationMessages.UNKNOWN_NICKNAME
 
-        val message = NotificationMessages.of(event.type, actorNickname)
+        val message = NotificationMessages.of(event.type, actorNickname, event.group)
         if (message == null) {
             // 문구가 없는 타입 = 아직 선행 feature 가 없는 타입. 빈 알림을 만들어 내보내지 않는다.
             log.warn("문구가 정의되지 않은 알림 타입이라 건너뜁니다: {}", event.type)

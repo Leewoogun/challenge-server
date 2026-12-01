@@ -2,9 +2,8 @@ package com.lwg.challenge.service.challenge
 
 import com.lwg.challenge.domain.challenge.Challenge
 import com.lwg.challenge.domain.challenge.ChallengeRepository
-import com.lwg.challenge.domain.challenge.ChallengeResult
 import com.lwg.challenge.domain.challenge.ChallengeStatus
-import com.lwg.challenge.domain.challenge.ChallengeVerdict
+import com.lwg.challenge.domain.challenge.ParticipantResponse
 import com.lwg.challenge.domain.challenge.Outcome
 import com.lwg.challenge.domain.user.UserRepository
 import com.lwg.challenge.domain.verification.VerificationRepository
@@ -19,9 +18,9 @@ import java.time.LocalDateTime
  * 홈 목록 단일 read 트랜잭션 — 진행 중 챌린지 + **최근 판정된 챌린지**.
  *
  * 쿼리 4개로 고정 (N+1 회피):
- *  1. challenges 조회 — 진행 중 (challenger OR opponent + status IN + ORDER BY deadline ASC)
+ *  1. challenges 조회 — 진행 중 (내가 서명한 당사자 + 기권 안 함 + status IN + ORDER BY deadline ASC)
  *  2. challenges 조회 — 최근 판정 (status = COMPLETED + completed_at > since, ORDER BY completed_at DESC)
- *  3. users 일괄 조회 (상대방 N 명 닉네임)
+ *  3. users 일괄 조회 (서명한 당사자 전원 닉네임)
  *  4. verifications 일괄 조회 (challenge_id IN N)
  *
  * 🔴 **3 개에서 4 개로 늘어난 것은 1 번을 확장하지 않고 2 번을 더했기 때문이다.** 두 목록은 정렬
@@ -66,10 +65,8 @@ class ActiveChallengeService(
         val challenges: List<Challenge> = inProgress + recentlyCompleted
         if (challenges.isEmpty()) return emptyList()
 
-        val opponentIds: Set<Long> = challenges.map { c ->
-            if (c.challengerId == userId) c.opponentId else c.challengerId
-        }.toSet()
-        val opponentsById = userRepository.findAllByIds(opponentIds)
+        // 서명한 당사자 전원의 닉네임 — 카드 수·인원과 무관하게 쿼리 1회.
+        val usersById = userRepository.findAllByIds(challenges.flatMap { c -> c.signed.map { it.userId } }.toSet())
 
         val challengeIds: List<Long> = challenges.mapNotNull { it.id }
         val verificationStatusByKey: Map<Pair<Long, Long>, VerificationStatus> =
@@ -78,36 +75,28 @@ class ActiveChallengeService(
 
         return challenges.map { c ->
             val challengeId: Long = c.id ?: error("영속화된 challenge 의 id 는 null 일 수 없습니다")
-            val isChallenger: Boolean = c.challengerId == userId
-            val opponentUserId: Long = if (isChallenger) c.opponentId else c.challengerId
-            // opponentMission 은 V5 이후 nullable — 상대가 수락하며 채운다.
-            // 여기서 다루는 챌린지는 IN_PROGRESS 이거나 COMPLETED(= 둘 다 수락을 거친 상태)뿐이라
-            // 항상 non-null 이지만, 수동 시드 등으로 비어 있는 row 가 섞여도 응답이 깨지지 않도록
-            // 빈 문자열로 대체한다.
-            val acceptedOpponentMission: String = c.opponentMission.orEmpty()
-            val myMission: String = if (isChallenger) c.challengerMission else acceptedOpponentMission
-            val opponentMission: String = if (isChallenger) acceptedOpponentMission else c.challengerMission
-            val opponentNickname: String = opponentsById[opponentUserId]?.nickname ?: UNKNOWN_OPPONENT
-            val myStatus: VerificationStatus =
-                verificationStatusByKey[challengeId to userId] ?: VerificationStatus.PENDING
-            val opponentStatus: VerificationStatus =
-                verificationStatusByKey[challengeId to opponentUserId] ?: VerificationStatus.PENDING
-
+            val me = c.participantOf(userId) ?: error("조회된 challenge 의 참가자가 아니다 (challengeId=$challengeId)")
             ActiveChallengeView(
                 challengeId = challengeId,
                 status = c.status,
-                result = c.result,
-                // 🔴 뒤집기 규칙을 여기서 새로 쓰지 않는다. `ChallengeVerdict.outcomeFor` 호출이
-                //    전부다 — 판정·환산 규칙은 그 object 한 곳에만 산다 (ChallengeVerdict KDoc).
-                //    특히 BOTH_LOSE 는 뒤집지 않고 Outcome.BOTH_LOSE 로 그대로 나가는데,
-                //    직접 쓰면 LOSE 로 접어 버리기 쉬운 값이다 (Outcome KDoc).
-                myResult = c.result?.let { ChallengeVerdict.outcomeFor(it, isChallenger) },
-                myMission = myMission,
-                opponentNickname = opponentNickname,
-                opponentMission = opponentMission,
+                // 🔴 판정 규칙을 여기서 새로 쓰지 않는다 — 판정 배치가 저장한 내 outcome 을 그대로 낸다.
+                myResult = me.outcome,
+                // 미션은 서명과 함께 채워진다. 수동 시드 등으로 비어 있어도 응답이 깨지지 않도록 빈 문자열로 둔다.
+                myMission = me.mission.orEmpty(),
+                myVerificationStatus = verificationStatusByKey[challengeId to userId] ?: VerificationStatus.PENDING,
+                // 🔴 1:1 도 같은 모양(원소 1개) — 인원으로 응답 갈래를 만들지 않는다 (계약 §10).
+                others = c.orderedFor(userId).drop(1).filter { it.response == ParticipantResponse.SIGNED }.map { o ->
+                    ActiveOtherView(
+                        userId = o.userId,
+                        nickname = usersById[o.userId]?.nickname ?: UNKNOWN_OPPONENT,
+                        // 3명+ 카드의 미니 아바타 스택(design §5.3). 카카오 프로필이 없으면 null.
+                        profileImageUrl = usersById[o.userId]?.profileImageUrl,
+                        mission = o.mission.orEmpty(),
+                        verificationStatus = verificationStatusByKey[challengeId to o.userId] ?: VerificationStatus.PENDING,
+                        forfeited = o.forfeited,
+                    )
+                },
                 deadline = c.deadline,
-                myVerificationStatus = myStatus,
-                opponentVerificationStatus = opponentStatus,
                 bet = c.betContent,
             )
         }
@@ -121,29 +110,27 @@ class ActiveChallengeService(
 
 /**
  * 현재 사용자 시점에서 정리된 홈 카드 한 건 — 진행 중이거나 **최근 판정된** 챌린지다.
- *
- * `myMission` / `opponentMission` 은 현재 사용자가 challenger 인지 opponent 인지에 따라 자동 분기.
- * verification row 가 없는 경우 양측 모두 PENDING.
+ * verification row 가 없는 경우 PENDING.
  */
 data class ActiveChallengeView(
     val challengeId: Long,
     /** `IN_PROGRESS` 또는 `COMPLETED` 둘 중 하나만 담긴다 — 이 서비스가 그 둘만 조회한다. */
     val status: ChallengeStatus,
-    /** 역할 기준 결과 원본. `IN_PROGRESS` 면 null. "양쪽 다 졌다" 를 구분해야 하는 화면이 본다. */
-    val result: ChallengeResult?,
-    /**
-     * 내 시점 결과. `IN_PROGRESS` 면 null.
-     *
-     * [result] 를 [ChallengeVerdict.outcomeFor] 로 환산한 값이다 — 이 카드의 나머지 필드
-     * (`myMission` 등)와 축을 맞춘다. 앱이 직접 뒤집으려면 *"내가 challenger 인가"* 를 알아야
-     * 하는데 이 응답에 그 정보가 없다 (계약 §2.2).
-     */
+    /** 내 시점 결과. `IN_PROGRESS` 면 null — 진행 중 목록에는 내가 기권한 챌린지가 없다(저장소 KDoc). */
     val myResult: Outcome?,
     val myMission: String,
-    val opponentNickname: String,
-    val opponentMission: String,
-    val deadline: LocalDateTime,
     val myVerificationStatus: VerificationStatus,
-    val opponentVerificationStatus: VerificationStatus,
+    /** 서명한 나머지 전원, 신청자 → 초대 순 (계약 §10). */
+    val others: List<ActiveOtherView>,
+    val deadline: LocalDateTime,
     val bet: String,
+)
+
+data class ActiveOtherView(
+    val userId: Long,
+    val nickname: String,
+    val profileImageUrl: String?,
+    val mission: String,
+    val verificationStatus: VerificationStatus,
+    val forfeited: Boolean,
 )

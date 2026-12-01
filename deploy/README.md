@@ -95,6 +95,8 @@ docker compose pull app && docker compose up -d app
 운영 DB 에는 실사용 데이터가 있고, 데이터를 옮기는 마이그레이션(예: V15 참가자 구조 전환)이 실패하거나
 결과가 틀렸을 때 **되돌릴 수단은 이 백업뿐이다.** 순서를 바꾸지 마라: 백업 → 확인 → 기동.
 
+> 🔴 **group-challenge 배포는 V15(참가자 구조 전환)·V16(거절 규칙·거절 표지 + 기존 REJECTED 백필)이 한 번의 기동에서 함께 적용된다**(①이 따로 배포되지 않았다). Flyway 는 파일마다 트랜잭션이 따로라 V16 만 실패하면 V15 는 적용된 채 남는다. **V16 이 적용된 뒤에는 `3dc7ad2` 이미지도 기동하지 않는다**(로컬에 없는 적용된 마이그레이션 16 → Flyway validate 실패) — 되돌리기는 아래 백업 복원 + 옛 이미지 태그뿐이다. 서버·앱 동시 배포 필수(group-challenge 계약 §0.6).
+
 ```bash
 cd /srv/challenge
 set -a; . ./.env; set +a

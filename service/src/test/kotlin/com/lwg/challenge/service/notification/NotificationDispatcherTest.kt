@@ -57,6 +57,7 @@ class NotificationDispatcherTest {
             actorId = ACTOR,
             type = type,
             challengeId = CHALLENGE_ID,
+            group = null,
         )
 
     // ─── row 저장 ────────────────────────────────────────────────

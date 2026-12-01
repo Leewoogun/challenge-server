@@ -1,220 +1,162 @@
 package com.lwg.challenge.domain.challenge
 
+import com.lwg.challenge.domain.challenge.ChallengeVerdict.Standing
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 /**
- * [ChallengeVerdict] 단위 테스트 (challenge-result T-B2, 계약 §3.1).
+ * [ChallengeVerdict.decideAll] — 판정 규칙의 유일한 출처 (G1·G4·G16, group-challenge).
  *
- * 판정 규칙은 **화면에 뜨는 승패의 정의**라서 표 전체를 빠짐없이 고정한다 —
- * `decide` 4조합 + `outcomeFor` 8조합(4 result × isChallenger 2). 조합이 적으므로 샘플링하지
- * 않고 전수로 간다. 여기가 깨지면 전적이 통째로 틀리는데, 전적은 소급 정정이 불가능하다.
+ * 1. **N=2 12칸**(4 인증조합 × 기권 3상태)을 일반화 **이전** 1:1 규칙표 그대로 적어 대조한다 — ①의
+ *    `ChallengeVerdictParticipantsTest` 가 하던 일을 이어받는다. 1:1 판정이 한 칸이라도 바뀌면 여기서 깨진다.
+ * 2. **N=2·3·5 전 조합**(참가자마다 인증 / 미인증 / 기권 3상태 → 9 + 27 + 243칸)을 spec 문장으로 적은
+ *    [specOutcome] 과 대조한다. 이 오라클은 구현을 따라 쓴 것이 아니라 결정표(spec G1·G4·G16)를 사람이 읽는
+ *    순서대로 옮긴 것이다 — 구현이 `when` 순서를 바꿔 한 칸이 달라지면 깨진다.
+ * 3. 결정 문장마다 예시 1건(사람이 읽는 증거).
+ *
+ * "기권자는 인증하지 않았다" — 인증한 사람은 기권할 수 없다(`ChallengeForfeitService`). 그래서 3상태다.
  */
 class ChallengeVerdictTest {
 
-    // ─── decide — 계약 §3.1 규칙표 4행 ───────────────────────────
-
-    @Test
-    fun `양측 인증은 무승부다`() {
-        assertEquals(
-            ChallengeResult.DRAW,
-            ChallengeVerdict.decide(challengerVerified = true, opponentVerified = true, forfeit = null),
-        )
+    private enum class S(val standing: Standing) {
+        VERIFIED(Standing(verified = true, forfeited = false)),
+        UNVERIFIED(Standing(verified = false, forfeited = false)),
+        FORFEITED(Standing(verified = false, forfeited = true)),
     }
 
-    @Test
-    fun `챌린저만 인증하면 챌린저 승이다`() {
-        assertEquals(
-            ChallengeResult.CHALLENGER_WIN,
-            ChallengeVerdict.decide(challengerVerified = true, opponentVerified = false, forfeit = null),
-        )
-    }
+    private fun decide(vararg s: S): List<Outcome> = ChallengeVerdict.decideAll(s.map { it.standing })
 
-    @Test
-    fun `상대만 인증하면 상대 승이다`() {
-        assertEquals(
-            ChallengeResult.OPPONENT_WIN,
-            ChallengeVerdict.decide(challengerVerified = false, opponentVerified = true, forfeit = null),
-        )
-    }
-
-    @Test
-    fun `양측 미인증은 양측 패다`() {
-        assertEquals(
-            ChallengeResult.BOTH_LOSE,
-            ChallengeVerdict.decide(challengerVerified = false, opponentVerified = false, forfeit = null),
-        )
-    }
-
-    // ─── outcomeFor — 4 result × 2 역할 = 8조합 ──────────────────
-
-    @Test
-    fun `CHALLENGER_WIN 은 챌린저에게 승 상대에게 패다`() {
-        assertEquals(Outcome.WIN, ChallengeVerdict.outcomeFor(ChallengeResult.CHALLENGER_WIN, isChallenger = true))
-        assertEquals(Outcome.LOSE, ChallengeVerdict.outcomeFor(ChallengeResult.CHALLENGER_WIN, isChallenger = false))
-    }
-
-    @Test
-    fun `OPPONENT_WIN 은 챌린저에게 패 상대에게 승이다`() {
-        assertEquals(Outcome.LOSE, ChallengeVerdict.outcomeFor(ChallengeResult.OPPONENT_WIN, isChallenger = true))
-        assertEquals(Outcome.WIN, ChallengeVerdict.outcomeFor(ChallengeResult.OPPONENT_WIN, isChallenger = false))
-    }
-
-    @Test
-    fun `DRAW 는 양쪽 다 무승부다`() {
-        assertEquals(Outcome.DRAW, ChallengeVerdict.outcomeFor(ChallengeResult.DRAW, isChallenger = true))
-        assertEquals(Outcome.DRAW, ChallengeVerdict.outcomeFor(ChallengeResult.DRAW, isChallenger = false))
-    }
+    // ─── 1. N=2 = 일반화 이전 1:1 규칙표 ─────────────────────────────
 
     /**
-     * 🔴 **`LOSE` 로 접지 않는다** (모바일 협의 확정 — [Outcome] KDoc).
-     *
-     * 접으면 앱이 "둘 다 못 했다" 를 인증 상태 두 개로 역산해야 하고, 그게 판정 규칙의 두 번째
-     * 사본이다. 관점 중립인 값이라 양쪽에서 뜻이 같고, 그래서 뒤집지 않아도 "내 시점" 축이
-     * 깨지지 않는다. `isChallenger` 를 보지 않는 유일한 값이라는 점을 두 단언으로 고정한다.
+     * group-challenge 이전 `decide(challengerVerified, opponentVerified, forfeit)` 의 표 그대로 —
+     * (신청자, 상대) → (신청자 결과, 상대 결과).
      */
+    private val legacyPairTable: Map<Pair<S, S>, Pair<Outcome, Outcome>> = mapOf(
+        (S.VERIFIED to S.VERIFIED) to (Outcome.DRAW to Outcome.DRAW),
+        (S.VERIFIED to S.UNVERIFIED) to (Outcome.WIN to Outcome.LOSE),
+        (S.UNVERIFIED to S.VERIFIED) to (Outcome.LOSE to Outcome.WIN),
+        (S.UNVERIFIED to S.UNVERIFIED) to (Outcome.BOTH_LOSE to Outcome.BOTH_LOSE),
+        // 🔴 기권이 가장 먼저 걸린다 — 상대의 인증 여부와 무관하게 상대가 이긴다 (challenge-forfeit 2026-09-05).
+        (S.FORFEITED to S.VERIFIED) to (Outcome.LOSE to Outcome.WIN),
+        (S.FORFEITED to S.UNVERIFIED) to (Outcome.LOSE to Outcome.WIN),
+        (S.VERIFIED to S.FORFEITED) to (Outcome.WIN to Outcome.LOSE),
+        (S.UNVERIFIED to S.FORFEITED) to (Outcome.WIN to Outcome.LOSE),
+    )
+
     @Test
-    fun `BOTH_LOSE 는 양쪽 다 BOTH_LOSE 다`() {
-        assertEquals(Outcome.BOTH_LOSE, ChallengeVerdict.outcomeFor(ChallengeResult.BOTH_LOSE, isChallenger = true))
-        assertEquals(Outcome.BOTH_LOSE, ChallengeVerdict.outcomeFor(ChallengeResult.BOTH_LOSE, isChallenger = false))
+    fun `N=2 는 일반화 이전 1대1 규칙표와 같은 값이다`() {
+        // 1:1 의 12칸 중 기권 칸 4칸은 "기권자가 인증한" 조합이라 위 3상태에서 빠진다 — 기권자는 인증할 수 없다.
+        // 기권자 인증 여부를 일부러 켜도 결과가 같아야 한다(기권은 인증 상태보다 위에 선다).
+        legacyPairTable.forEach { (input, expected) ->
+            assertEquals(expected.toList(), decide(input.first, input.second), "입력 $input")
+        }
+        assertEquals(
+            listOf(Outcome.LOSE, Outcome.WIN),
+            ChallengeVerdict.decideAll(listOf(Standing(verified = true, forfeited = true), Standing(verified = false, forfeited = false))),
+            "기권자의 인증 여부는 결과를 바꾸지 않는다",
+        )
     }
 
-    /**
-     * 🔴 승자는 항상 **정확히 한 명**이거나 없다. 어떤 result 도 양쪽을 동시에 이기게 하지 않는다.
-     *
-     * 위 8조합을 다른 축에서 한 번 더 묶는 것이라 중복처럼 보이지만, `ChallengeResult` 에 값이
-     * 추가되는 날 개별 테스트는 그대로 초록인 채 이 테스트만 깨진다 — 그게 이 테스트의 값이다.
-     */
     @Test
-    fun `어떤 결과에서도 양쪽이 동시에 이기지는 않는다`() {
-        ChallengeResult.entries.forEach { result ->
-            val winners = listOf(true, false)
-                .map { ChallengeVerdict.outcomeFor(result, isChallenger = it) }
-                .count { it == Outcome.WIN }
+    fun `양측 인증은 무승부다`() = assertEquals(listOf(Outcome.DRAW, Outcome.DRAW), decide(S.VERIFIED, S.VERIFIED))
 
-            // 무승부와 양측 패는 승자가 0 명, 나머지는 1 명이다.
-            val expected = if (result == ChallengeResult.DRAW || result == ChallengeResult.BOTH_LOSE) 0 else 1
-            assertEquals(expected, winners, "result=$result")
+    @Test
+    fun `양측 미인증은 양측 패다`() =
+        assertEquals(listOf(Outcome.BOTH_LOSE, Outcome.BOTH_LOSE), decide(S.UNVERIFIED, S.UNVERIFIED))
+
+    @Test
+    fun `기권했는데 상대도 미인증이어도 상대가 이긴다`() =
+        assertEquals(listOf(Outcome.LOSE, Outcome.WIN), decide(S.FORFEITED, S.UNVERIFIED))
+
+    // ─── 2. N=2·3·5 전 조합 — spec 결정표 오라클 ──────────────────────
+
+    /**
+     * spec 문장을 **위에서부터 읽은 순서**로 옮긴 결정표. 구현([ChallengeVerdict.decideAll])을 보고 쓴 것이 아니다.
+     *
+     * - G4: 기권자 패배. 기권으로 남은 사람이 1명이면 그 사람 승.
+     * - G16: 기권자가 있어도 남은 사람끼리 G1.
+     * - G1: 전원 인증 = 무승부, 전원 미인증 = 전원 패, 그 외 인증 승·미인증 패.
+     * - (Q2, pm 확인 중) 전원 기권 = 전원 BOTH_LOSE — 실제 챌린지에선 도달 불가, 친구 전적 쌍 판정 전용.
+     */
+    private fun specOutcome(all: List<S>, me: S): Outcome {
+        val remaining = all.filter { it != S.FORFEITED }
+        if (remaining.isEmpty()) return Outcome.BOTH_LOSE
+        if (me == S.FORFEITED) return Outcome.LOSE
+        if (remaining.size == 1) return Outcome.WIN
+        if (remaining.all { it == S.VERIFIED }) return Outcome.DRAW
+        if (remaining.none { it == S.VERIFIED }) return Outcome.BOTH_LOSE
+        return if (me == S.VERIFIED) Outcome.WIN else Outcome.LOSE
+    }
+
+    private fun combinations(n: Int): List<List<S>> =
+        (1..n).fold(listOf(emptyList())) { acc, _ -> acc.flatMap { prefix -> S.entries.map { prefix + it } } }
+
+    @Test
+    fun `N=2·3·5 전 조합이 결정표와 같다`() {
+        var cells = 0
+        for (n in listOf(2, 3, 5)) {
+            combinations(n).forEach { combo ->
+                val actual = ChallengeVerdict.decideAll(combo.map { it.standing })
+                assertEquals(combo.map { specOutcome(combo, it) }, actual, "N=$n $combo")
+                cells++
+            }
+        }
+        assertEquals(9 + 27 + 243, cells, "조합 수가 줄었다면 열거가 빠진 것이다")
+    }
+
+    @Test
+    fun `어떤 조합에서도 결과는 입력과 같은 순서 같은 길이다`() {
+        combinations(5).forEach { combo ->
+            assertEquals(5, ChallengeVerdict.decideAll(combo.map { it.standing }).size, "$combo")
         }
     }
 
-    // ─── decide — 기권 (challenge-forfeit T-B1, spec §1.1) ───────
-
-    /**
-     * 🔴 **이 테스트가 이 feature 의 결정을 지키는 단언이다** (spec §3).
-     *
-     * 기권자와 상대가 **둘 다 미인증**인 조합이다. 기권 규칙이 없었다면
-     * [ChallengeResult.BOTH_LOSE] 가 나올 자리이고, 기권을 *"미인증으로 친다"* 로 정의했어도
-     * 역시 `BOTH_LOSE` 였다. **상대 승**이 나오는 것은 사용자 결정(2026-09-05)이
-     * *"기권 = 상대에게 승리를 준다"* 였기 때문이다.
-     *
-     * 여기가 깨지면 기권이 조용히 *"미인증 취급"* 으로 되돌아간 것이고, **전적은 소급 정정이
-     * 불가능하다.** 다른 어떤 테스트도 이걸 대신 잡아주지 못한다.
-     */
     @Test
-    fun `기권했는데 상대도 미인증이어도 상대가 이긴다`() {
-        assertEquals(
-            ChallengeResult.OPPONENT_WIN,
-            ChallengeVerdict.decide(
-                challengerVerified = false,
-                opponentVerified = false,
-                forfeit = Forfeit.CHALLENGER,
-            ),
-            "챌린저 기권 + 양측 미인증 → 기권 규칙이 없으면 BOTH_LOSE 가 나오는 자리다",
-        )
-        assertEquals(
-            ChallengeResult.CHALLENGER_WIN,
-            ChallengeVerdict.decide(
-                challengerVerified = false,
-                opponentVerified = false,
-                forfeit = Forfeit.OPPONENT,
-            ),
-            "상대 기권 + 양측 미인증 → 같은 자리를 반대 방향으로 고정한다",
-        )
-    }
-
-    /**
-     * 기권은 **인증 여부를 보지 않는다.** 4조합 전수로 고정한다.
-     *
-     * 특히 `기권자 본인이 인증한` 조합까지 포함한다 — 서비스가 그걸 거부하므로 정상 경로에서는
-     * 도달하지 않지만, **판정 함수 자체는 그 입력에서도 흔들리지 않아야 한다.** 규칙이
-     * 입력 조합에 따라 갈리기 시작하면 그게 두 번째 규칙이다.
-     */
-    @Test
-    fun `기권이 있으면 양측 인증 여부와 무관하게 상대가 이긴다`() {
-        listOf(true, false).forEach { challengerVerified ->
-            listOf(true, false).forEach { opponentVerified ->
-                assertEquals(
-                    ChallengeResult.OPPONENT_WIN,
-                    ChallengeVerdict.decide(challengerVerified, opponentVerified, Forfeit.CHALLENGER),
-                    "challenger 기권 (challengerVerified=$challengerVerified, opponentVerified=$opponentVerified)",
-                )
-                assertEquals(
-                    ChallengeResult.CHALLENGER_WIN,
-                    ChallengeVerdict.decide(challengerVerified, opponentVerified, Forfeit.OPPONENT),
-                    "opponent 기권 (challengerVerified=$challengerVerified, opponentVerified=$opponentVerified)",
-                )
+    fun `이긴 사람과 무승부가 한 판에 섞이지 않는다`() {
+        // 내기 방향(G21 "진 사람들 → 이긴 사람들") 은 WIN 이 있을 때만 정의된다. DRAW 와 WIN 이 섞이면 화면이 거짓말을 한다.
+        for (n in listOf(2, 3, 5)) {
+            combinations(n).forEach { combo ->
+                val out = ChallengeVerdict.decideAll(combo.map { it.standing }).toSet()
+                assertTrue(!(Outcome.WIN in out && Outcome.DRAW in out), "N=$n $combo → $out")
+                assertTrue(!(Outcome.WIN in out && Outcome.BOTH_LOSE in out), "N=$n $combo → $out")
             }
         }
     }
 
-    /**
-     * 🔴 **기존 4규칙은 한 글자도 안 바뀐다** (spec §1 제외 목록).
-     *
-     * `forfeit = null` 일 때 위쪽 4개 테스트와 같은 답이 나오는지를 **한 번 더** 묶어서 본다.
-     * 개별 테스트가 이미 `null` 로 부르고 있으므로 중복처럼 보이지만, 축이 다르다 —
-     * 이건 *"기권 파라미터가 기존 규칙에 아무 영향을 주지 않는다"* 는 진술이다.
-     * 누가 기권 분기를 인증 분기 **아래로** 내리면 이 테스트는 그대로 초록이고
-     * [기권했는데 상대도 미인증이어도 상대가 이긴다] 만 깨진다 — 둘의 역할이 그렇게 나뉜다.
-     */
+    // ─── 3. 결정 문장마다 예시 ───────────────────────────────────────
+
     @Test
-    fun `기권이 없으면 기존 4규칙 그대로다`() {
-        val expected = mapOf(
-            (true to true) to ChallengeResult.DRAW,
-            (true to false) to ChallengeResult.CHALLENGER_WIN,
-            (false to true) to ChallengeResult.OPPONENT_WIN,
-            (false to false) to ChallengeResult.BOTH_LOSE,
+    fun `G1 - 인증한 사람 전원 승, 못 한 사람 패`() =
+        assertEquals(listOf(Outcome.WIN, Outcome.WIN, Outcome.LOSE), decide(S.VERIFIED, S.VERIFIED, S.UNVERIFIED))
+
+    @Test
+    fun `G1 - 전원 인증은 무승부, 전원 미인증은 전원 패`() {
+        assertEquals(List(3) { Outcome.DRAW }, decide(S.VERIFIED, S.VERIFIED, S.VERIFIED))
+        assertEquals(List(3) { Outcome.BOTH_LOSE }, decide(S.UNVERIFIED, S.UNVERIFIED, S.UNVERIFIED))
+    }
+
+    @Test
+    fun `G4 - 기권으로 남은 사람이 1명이면 인증과 무관하게 그 사람이 이긴다`() =
+        assertEquals(listOf(Outcome.LOSE, Outcome.LOSE, Outcome.WIN), decide(S.FORFEITED, S.FORFEITED, S.UNVERIFIED))
+
+    @Test
+    fun `G16 - 기권자를 빼고 남은 전원 인증이면 무승부, 기권자는 패`() =
+        assertEquals(listOf(Outcome.LOSE, Outcome.DRAW, Outcome.DRAW), decide(S.FORFEITED, S.VERIFIED, S.VERIFIED))
+
+    @Test
+    fun `G16 - 기권자를 빼고 남은 전원 미인증이면 전원 패, 기권자는 패`() =
+        assertEquals(listOf(Outcome.LOSE, Outcome.BOTH_LOSE, Outcome.BOTH_LOSE), decide(S.FORFEITED, S.UNVERIFIED, S.UNVERIFIED))
+
+    @Test
+    fun `G16 - 기권자가 있어도 남은 사람끼리 갈리면 인증 승 미인증 패`() =
+        assertEquals(
+            listOf(Outcome.WIN, Outcome.LOSE, Outcome.LOSE, Outcome.WIN, Outcome.LOSE),
+            decide(S.VERIFIED, S.UNVERIFIED, S.FORFEITED, S.VERIFIED, S.FORFEITED),
         )
-        expected.forEach { (input, result) ->
-            val (challengerVerified, opponentVerified) = input
-            assertEquals(
-                result,
-                ChallengeVerdict.decide(challengerVerified, opponentVerified, forfeit = null),
-                "challengerVerified=$challengerVerified, opponentVerified=$opponentVerified",
-            )
-        }
-    }
 
-    /**
-     * 기권자는 **항상 진다.** [ChallengeVerdict.outcomeFor] 까지 이어 붙여 확인한다.
-     *
-     * `decide` 만 보면 *"반대편이 이긴다"* 까지이고, 기권자 시점이 [Outcome.LOSE] 인 것은
-     * `outcomeFor` 를 한 번 더 태워야 나온다. 응답의 `myResult` 가 그 경로다.
-     */
     @Test
-    fun `기권자 시점은 항상 패배다`() {
-        val challengerForfeited = ChallengeVerdict.decide(false, false, Forfeit.CHALLENGER)
-        assertEquals(Outcome.LOSE, ChallengeVerdict.outcomeFor(challengerForfeited, isChallenger = true))
-        assertEquals(Outcome.WIN, ChallengeVerdict.outcomeFor(challengerForfeited, isChallenger = false))
-
-        val opponentForfeited = ChallengeVerdict.decide(false, false, Forfeit.OPPONENT)
-        assertEquals(Outcome.LOSE, ChallengeVerdict.outcomeFor(opponentForfeited, isChallenger = false))
-        assertEquals(Outcome.WIN, ChallengeVerdict.outcomeFor(opponentForfeited, isChallenger = true))
-    }
-
-    /** 기권 결과에는 무승부·양패가 **나올 수 없다.** 승자가 반드시 한 명이다. */
-    @Test
-    fun `기권 결과는 언제나 한쪽 승리다`() {
-        Forfeit.entries.forEach { forfeit ->
-            listOf(true, false).forEach { challengerVerified ->
-                listOf(true, false).forEach { opponentVerified ->
-                    val result = ChallengeVerdict.decide(challengerVerified, opponentVerified, forfeit)
-                    val winners = listOf(true, false)
-                        .map { ChallengeVerdict.outcomeFor(result, isChallenger = it) }
-                        .count { it == Outcome.WIN }
-                    assertEquals(1, winners, "forfeit=$forfeit result=$result")
-                }
-            }
-        }
-    }
+    fun `전원 기권은 전원 BOTH_LOSE 다 — 친구 전적 쌍 판정 전용 칸`() =
+        assertEquals(listOf(Outcome.BOTH_LOSE, Outcome.BOTH_LOSE), decide(S.FORFEITED, S.FORFEITED))
 }
