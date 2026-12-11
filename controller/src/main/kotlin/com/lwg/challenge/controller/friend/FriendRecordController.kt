@@ -1,5 +1,7 @@
 package com.lwg.challenge.controller.friend
 
+import com.lwg.challenge.controller.challenge.dto.wirePoint
+import com.lwg.challenge.controller.challenge.dto.wireContent
 import com.lwg.challenge.controller.friend.dto.FriendChallengeDto
 import com.lwg.challenge.controller.friend.dto.FriendChallengesData
 import com.lwg.challenge.controller.friend.dto.FriendChallengesResponse
@@ -167,7 +169,9 @@ class FriendRecordController(
         deadline = deadline,
         myMission = myMission,
         friendMission = friendMission,
-        bet = bet,
+        betType = bet.type,
+        betContent = bet.wireContent,
+        betPoint = bet.wirePoint,
         participantCount = participantCount,
     )
 
@@ -176,7 +180,9 @@ class FriendRecordController(
         challengeDate = challengeDate,
         myMission = myMission,
         friendMission = friendMission,
-        bet = bet,
+        betType = bet.type,
+        betContent = bet.wireContent,
+        betPoint = bet.wirePoint,
         // 그 친구와의 쌍 결과(G6) — 서비스가 정했다.
         myResult = myResult,
         participantCount = participantCount,

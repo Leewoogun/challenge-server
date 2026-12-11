@@ -11,6 +11,7 @@ import com.lwg.challenge.domain.photo.PhotoStorage
 import com.lwg.challenge.domain.user.UserRepository
 import com.lwg.challenge.domain.user.UserStatus
 import com.lwg.challenge.domain.verification.VerificationRepository
+import com.lwg.challenge.service.point.PointService
 import org.slf4j.LoggerFactory
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
@@ -56,7 +57,8 @@ import java.time.LocalDateTime
  * ```
  * 1. [tx 밖]  user 조회. 없거나 이미 DELETED → 멱등 성공으로 조용히 반환
  * 2. [tx 밖]  카카오 unlink        ← 🔴 DB 보다 먼저
- * 3. [tx 안]  사진 key 수집 → verifications.photo_url NULL → 보낸 PENDING 삭제
+ * 3. [tx 안]  보낸 PENDING 잠금 조회 → 사진 key 수집 → verifications.photo_url NULL
+ *             → 보낸 PENDING 서명자 환불(point-bet) → 보낸 PENDING 삭제
  *             → notifications 삭제 → friendships 삭제 → users 익명화
  * 4. [커밋 후] 사진 파일 삭제
  * ```
@@ -221,6 +223,8 @@ class WithdrawalTransactionalWorker(
     private val verificationRepository: VerificationRepository,
     private val challengeRepository: ChallengeRepository,
     private val notificationRepository: NotificationRepository,
+    /** 보낸 PENDING 삭제 전 서명자 환불 (point-bet 계약 §5·§10 O1). `MANDATORY`. */
+    private val pointService: PointService,
 ) {
 
     private val log = LoggerFactory.getLogger(WithdrawalTransactionalWorker::class.java)
@@ -238,10 +242,19 @@ class WithdrawalTransactionalWorker(
      * key 를 반환해 호출자가 **커밋 후에** 파일을 지우게 하는 것도 의도다. 여기서 직접
      * 지우면 롤백돼도 파일이 돌아오지 않는다 ([WithdrawalService] KDoc).
      *
+     * ## 🔴 point-bet — 보낸 PENDING 은 **잠그고 → 환불하고 → 지운다** (계약 §5, O1)
+     *
+     * 첫 문장이 보낸 PENDING 잠금 조회다(잠금 순서: 챌린지 행 → 사용자 행, 계획 D5). 삭제 전에 서명자 전원을
+     * 환불하지 않으면 다른 서명자의 포인트가 사라진 챌린지에 영원히 묶인다. 잠근 집합과 지운 집합이 같은지
+     * 건수로 대조한다 — 탈퇴 도중 다른 기기에서 새 신청이 끼면 롤백(재시도하면 된다).
+     *
      * @return 삭제 대상 사진 key. 아직 인증하지 않은(PENDING) row 만 있으면 빈 리스트.
      */
     @Transactional
     fun anonymize(userId: Long, now: LocalDateTime): List<String> {
+        // 🔴 트랜잭션 첫 문장 — 잠금 순서 고정.
+        val pendingSent = challengeRepository.findPendingSentByForUpdate(userId)
+
         val photoKeys = verificationRepository.findAllByUserId(userId)
             .mapNotNull { it.photoUrl }
 
@@ -250,7 +263,11 @@ class WithdrawalTransactionalWorker(
 
         // 내가 보낸 PENDING 만 지운다. 받은 PENDING 은 수락될 수 없어 자연 만료된다 —
         // 두 방향이 다른 이유는 ChallengeRepository.deletePendingSentBy KDoc.
+        pointService.refundSigned(pendingSent, now)
         val deletedPending = challengeRepository.deletePendingSentBy(userId)
+        check(deletedPending == pendingSent.size) {
+            "환불한 보낸 PENDING 과 지운 건수가 다르다 (userId=$userId, 환불 ${pendingSent.size}건, 삭제 ${deletedPending}건)"
+        }
 
         // 수신함은 본인 전용 개인 데이터라 "기록 보존" 의 대상이 아니다
         // (NotificationRepository.deleteAllByUserId KDoc).

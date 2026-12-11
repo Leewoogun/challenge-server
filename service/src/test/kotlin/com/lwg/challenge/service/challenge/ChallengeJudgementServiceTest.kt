@@ -9,6 +9,8 @@ import com.lwg.challenge.domain.challenge.ChallengeStatus
 import com.lwg.challenge.domain.userrecord.UserRecord
 import com.lwg.challenge.domain.verification.Verification
 import com.lwg.challenge.domain.verification.VerificationStatus
+import com.lwg.challenge.service.point.FakePointRepository
+import com.lwg.challenge.service.point.PointService
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
@@ -48,12 +50,14 @@ class ChallengeJudgementServiceTest {
     /** 마감(2026-08-25 00:00 KST) 5분 뒤 = 배치가 실제로 도는 시각. */
     private val clock = Clock.fixed(Instant.parse("2026-08-24T15:05:00Z"), KstTime.ZONE)
     private val now = LocalDateTime.now(clock)
+    private val points = FakePointRepository()
 
     private val service = ChallengeJudgementService(
         challenges,
         verifications,
         userRecords,
         clock,
+        PointService(points),
     )
 
     private companion object {

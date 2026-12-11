@@ -364,6 +364,7 @@ class ActiveChallengeServiceTest {
 
         override fun deleteById(id: Long) = error("조회 전용 서비스가 삭제를 시도했다")
 
+        override fun findPendingSentByForUpdate(userId: Long): List<Challenge> = error("조회 전용 서비스가 탈퇴용 잠금 조회를 시도했다")
         override fun deletePendingSentBy(userId: Long): Int = error("조회 전용 서비스가 삭제를 시도했다")
     }
 

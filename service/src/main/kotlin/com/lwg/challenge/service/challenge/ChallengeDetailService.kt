@@ -1,5 +1,6 @@
 package com.lwg.challenge.service.challenge
 
+import com.lwg.challenge.domain.challenge.Bet
 import com.lwg.challenge.domain.challenge.Challenge
 import com.lwg.challenge.domain.challenge.ChallengeRepository
 import com.lwg.challenge.domain.challenge.ChallengeResponses
@@ -7,7 +8,6 @@ import com.lwg.challenge.domain.challenge.ChallengeStatus
 import com.lwg.challenge.domain.challenge.Outcome
 import com.lwg.challenge.domain.challenge.ParticipantResponse
 import com.lwg.challenge.domain.challenge.ParticipantRole
-import com.lwg.challenge.domain.challenge.RejectRule
 import com.lwg.challenge.domain.common.exception.OneButtonDialogException
 import com.lwg.challenge.domain.common.exception.SnackbarException
 import com.lwg.challenge.domain.contract.ContractRepository
@@ -63,10 +63,12 @@ class ChallengeDetailService(
             status = challenge.status,
             challengeDate = challenge.challengeDate.toString(),
             deadline = challenge.deadline,
-            betContent = challenge.betContent,
-            rejectRule = challenge.rejectRule,
+            bet = challenge.bet,
+            pot = challenge.pot,
             // 🔴 계약서 본문과 같은 함수에서 만든 같은 문자열(G24). 계약서가 없는 옛 행이면 본문에도 문장이 없다.
             ruleSentence = contract?.let { ContractContent.ruleSentenceOf(challenge) },
+            // P15 — ruleSentence 와 같은 규칙: 본문 렌더와 같은 함수, 계약서 없는 옛 행이면 null.
+            settlementSentence = contract?.let { ContractContent.settlementSentenceOf(challenge) },
             canStartNow = ChallengeResponses.canStartNow(challenge, me, LocalDateTime.now(clock)),
             participants = challenge.orderedFor(me).map { p ->
                 ParticipantView(
@@ -81,6 +83,8 @@ class ChallengeDetailService(
                     signedAt = p.signedAt,
                     forfeited = p.forfeited,
                     outcome = p.outcome,
+                    // 계약 §0.4 — 미서명자는 정산 대상이 아니므로 null. 모델상 미서명자 payout 은 이미 null 이지만 계약을 여기서 고정한다.
+                    payout = p.payout.takeIf { p.response == ParticipantResponse.SIGNED },
                     verification = verifications[p.userId],
                 )
             },
@@ -101,10 +105,14 @@ data class ChallengeDetailView(
     val status: ChallengeStatus,
     val challengeDate: String,
     val deadline: LocalDateTime,
-    val betContent: String,
-    val rejectRule: RejectRule,
-    /** 계약서 본문에 실린 G3 규칙 문장. 본문에 없으면(2명 · 계약서 없는 옛 행) null. */
+    /** 내기 (point-bet 계약 §0.2). 컨트롤러가 `betType`·`betContent`·`betPoint` 3필드로 펼친다. */
+    val bet: Bet,
+    /** 판돈 = SIGNED 수 × betPoint (계약 §3). TEXT 면 null. */
+    val pot: Long?,
+    /** 계약서 본문에 실린 규칙 문장(G29 — 항상 CONTINUE 문장). 본문에 없으면(2명 · 계약서 없는 옛 행) null. */
     val ruleSentence: String?,
+    /** 계약서 본문에 실린 정산 문장 (point-bet P15). `POINT` ⟺ non-null, `TEXT` · 계약서 없는 옛 행은 null. */
+    val settlementSentence: String?,
     val canStartNow: Boolean,
     /** 나 → 신청자 → 초대 순. 거절자 포함 전원. */
     val participants: List<ParticipantView>,
@@ -125,6 +133,8 @@ data class ParticipantView(
     val forfeited: Boolean,
     /** 서버 판정값. 판정 전 null — 진행 중 그룹의 기권자만 예외로 즉시 LOSE (G4). */
     val outcome: Outcome?,
+    /** 정산으로 받은 포인트 (point-bet 계약 §0.4). TEXT · 정산 전 · 미서명 null, 정산된 판의 SIGNED 전원 non-null(0 포함). */
+    val payout: Long?,
     /** 인증 행이 있는 참가자(시작된 챌린지의 서명자)만. */
     val verification: PartyVerificationView?,
 )

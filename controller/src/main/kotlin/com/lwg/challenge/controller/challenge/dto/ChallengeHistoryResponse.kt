@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonFormat
 import com.lwg.challenge.controller.common.BaseResponse
 import com.lwg.challenge.controller.common.WIRE_DATE
 import com.lwg.challenge.controller.common.WIRE_MONTH
+import com.lwg.challenge.domain.challenge.BetType
 import com.lwg.challenge.domain.challenge.Outcome
 import io.swagger.v3.oas.annotations.media.Schema
 import java.time.LocalDate
@@ -119,8 +120,18 @@ data class ChallengeHistoryDto(
     @field:Schema(description = "서명한 나머지 전원, 신청자 → 초대 순. 1:1 = 1개 (group-challenge 계약 §11 — opponentNickname·opponentMission 대체)")
     val others: List<ChallengeHistoryOtherDto>,
 
-    @field:Schema(example = "커피 사기")
-    val bet: String,
+    @field:Schema(example = "TEXT", description = BetSchemaDoc.TYPE)
+    val betType: BetType,
+    @field:Schema(example = "커피 사기", nullable = true, description = BetSchemaDoc.CONTENT)
+    val betContent: String?,
+    @field:Schema(nullable = true, description = BetSchemaDoc.POINT)
+    val betPoint: Long?,
+    @field:Schema(
+        nullable = true,
+        description = "내가 받은 포인트(JSON number). TEXT 면 null. 보관함은 항상 정산 후라 POINT 면 non-null(0 포함). " +
+            "서버 확정값 — 앱이 분배를 계산하지 않는다",
+    )
+    val myPayout: Long?,
 
     /**
      * 내 시점 결과 — `WIN` / `LOSE` / `DRAW` / `BOTH_LOSE`. **non-null 이다.**

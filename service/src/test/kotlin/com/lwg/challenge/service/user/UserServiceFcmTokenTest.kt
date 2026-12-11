@@ -4,6 +4,7 @@ import com.lwg.challenge.domain.common.exception.UnauthorizedException
 import com.lwg.challenge.domain.user.User
 import com.lwg.challenge.domain.user.UserRepository
 import com.lwg.challenge.domain.user.UserStatus
+import com.lwg.challenge.service.point.FakePointRepository
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -22,7 +23,7 @@ import java.time.LocalDateTime
 class UserServiceFcmTokenTest {
 
     private val repository = FakeUserRepository()
-    private val service = UserService(repository)
+    private val service = UserService(repository, FakePointRepository())
 
     private companion object {
         const val DEVICE_TOKEN = "fcm-token-of-one-physical-device"

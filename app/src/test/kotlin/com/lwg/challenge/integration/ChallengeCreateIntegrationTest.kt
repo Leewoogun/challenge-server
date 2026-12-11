@@ -606,7 +606,7 @@ class ChallengeCreateIntegrationTest {
         mockMvc.perform(
             MockMvcRequestBuilders.post("/api/v1/challenges")
                 .contentType(MediaType.APPLICATION_JSON)
-                .content("""{"opponentIds":[1],"myMission":"운동","betContent":"커피","challengeDate":"${today()}","signature":$SIGNATURE_FIELD}"""),
+                .content("""{"opponentIds":[1],"myMission":"운동","betType":"TEXT","betContent":"커피","challengeDate":"${today()}","signature":$SIGNATURE_FIELD}"""),
         ).andExpect(jsonPath("$.code").value(ResponseCode.UNAUTHORIZED))
     }
 
@@ -693,7 +693,7 @@ class ChallengeCreateIntegrationTest {
             .contentType(MediaType.APPLICATION_JSON)
             .content(
                 """
-                {"opponentIds":[$opponentId],"myMission":"$mission","betContent":"$bet","challengeDate":"$challengeDate","signature":$SIGNATURE_FIELD}
+                {"opponentIds":[$opponentId],"myMission":"$mission","betType":"TEXT","betContent":"$bet","challengeDate":"$challengeDate","signature":$SIGNATURE_FIELD}
                 """.trimIndent(),
             ),
     )

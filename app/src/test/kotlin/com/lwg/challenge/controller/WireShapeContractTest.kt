@@ -69,8 +69,8 @@ import com.lwg.challenge.controller.record.dto.RecordData
 import com.lwg.challenge.controller.record.dto.RecordResponse
 import com.lwg.challenge.controller.user.dto.UserInfoData
 import com.lwg.challenge.controller.user.dto.UserInfoResponse
+import com.lwg.challenge.domain.challenge.BetType
 import com.lwg.challenge.domain.challenge.ParticipantResponse
-import com.lwg.challenge.domain.challenge.RejectRule
 import com.lwg.challenge.domain.challenge.ChallengeStatus
 import com.lwg.challenge.domain.challenge.Outcome
 import com.lwg.challenge.domain.friend.FriendshipStatus
@@ -251,9 +251,12 @@ class WireShapeContractTest {
     // ─── user / record ───────────────────────────────────────────
 
     @Test
-    fun `UserInfoResponse - 4필드`() {
-        val data = dataOf(UserInfoResponse(UserInfoData(1L, 10L, "닉", null)))
-        assertKeys(setOf("id", "kakaoId", "nickname", "profileImageUrl"), data, "UserInfoData")
+    fun `UserInfoResponse - 5필드 (points 포함)`() {
+        val data = dataOf(UserInfoResponse(UserInfoData(1L, 10L, "닉", null, 1_000_000L)))
+        assertKeys(setOf("id", "kakaoId", "nickname", "profileImageUrl", "points"), data, "UserInfoData")
+        // point-bet §0.5 — points 는 JSON number(문자열 아님).
+        assertTrue(data.path("points").isIntegralNumber, "points 는 JSON 정수여야 한다")
+        assertEquals(1_000_000L, data.path("points").asLong())
     }
 
     @Test
@@ -407,7 +410,10 @@ class WireShapeContractTest {
                         status = ChallengeStatus.IN_PROGRESS,
                         myResult = null,
                         deadline = LocalDateTime.of(2026, 8, 7, 0, 0),
-                        bet = "b",
+                        betType = BetType.TEXT,
+                        betContent = "b",
+                        betPoint = null,
+                        myPayout = null,
                         me = ActiveChallengeMeDto(mission = "m", verificationStatus = VerificationStatus.PENDING),
                         others = listOf(
                             ActiveChallengeOtherDto(
@@ -429,7 +435,10 @@ class WireShapeContractTest {
 
         val card = data.path("activeChallenges").first()
         assertKeys(
-            setOf("challengeId", "status", "myResult", "deadline", "bet", "me", "others"),
+            setOf(
+                "challengeId", "status", "myResult", "deadline", "betType", "betContent", "betPoint", "myPayout",
+                "me", "others",
+            ),
             card,
             "ActiveChallengeDto",
         )
@@ -460,7 +469,10 @@ class WireShapeContractTest {
                             status = ChallengeStatus.COMPLETED,
                             myResult = Outcome.BOTH_LOSE,
                             deadline = LocalDateTime.of(2026, 8, 7, 0, 0),
-                            bet = "b",
+                            betType = BetType.POINT,
+                            betContent = null,
+                            betPoint = 10_000L,
+                            myPayout = 0L,
                             me = ActiveChallengeMeDto(mission = "m", verificationStatus = VerificationStatus.FAILED),
                             others = listOf(
                                 ActiveChallengeOtherDto(2L, "n", "https://cdn/u/2.jpg", "om", VerificationStatus.FAILED, forfeited = false),
@@ -473,6 +485,13 @@ class WireShapeContractTest {
         val card = data.path("activeChallenges").first()
         assertEquals("COMPLETED", card.path("status").asText())
         assertEquals("BOTH_LOSE", card.path("myResult").asText())
+        // point-bet §0.4 — POINT 판: betContent 는 키째 null, betPoint·myPayout 은 JSON number(정산 후 0 포함).
+        assertEquals("POINT", card.path("betType").asText())
+        assertTrue(card.has("betContent") && card.path("betContent").isNull, "POINT 의 betContent 는 키가 있고 null")
+        assertTrue(card.path("betPoint").isIntegralNumber)
+        assertEquals(10_000L, card.path("betPoint").asLong())
+        assertTrue(card.path("myPayout").isIntegralNumber, "정산 후 myPayout 은 0 이어도 number")
+        assertEquals(0L, card.path("myPayout").asLong())
     }
 
     /**
@@ -493,7 +512,10 @@ class WireShapeContractTest {
                         challengeDate = LocalDate.of(2026, 8, 24),
                         myMission = "오늘 운동 1시간 하기",
                         others = listOf(ChallengeHistoryOtherDto(nickname = "민수", mission = "책 30페이지 읽기")),
-                        bet = "커피 사기",
+                        betType = BetType.TEXT,
+                        betContent = "커피 사기",
+                        betPoint = null,
+                        myPayout = null,
                         myResult = Outcome.BOTH_LOSE,
                     ),
                 ),
@@ -508,7 +530,10 @@ class WireShapeContractTest {
 
         val card = data.path("histories").first()
         assertKeys(
-            setOf("challengeId", "challengeDate", "myMission", "others", "bet", "myResult"),
+            setOf(
+                "challengeId", "challengeDate", "myMission", "others", "betType", "betContent", "betPoint", "myPayout",
+                "myResult",
+            ),
             card,
             "ChallengeHistoryDto",
         )
@@ -516,6 +541,10 @@ class WireShapeContractTest {
         assertEquals("2026-08-24", card.path("challengeDate").asText())
         // 🔴 BOTH_LOSE 는 LOSE 로 접히지 않고 그대로 나간다 (`Outcome` KDoc).
         assertEquals("BOTH_LOSE", card.path("myResult").asText())
+        // TEXT 판 — betPoint·myPayout 은 null 이어도 키가 남는다(§0.4).
+        assertEquals("TEXT", card.path("betType").asText())
+        assertTrue(card.has("betPoint") && card.path("betPoint").isNull)
+        assertTrue(card.has("myPayout") && card.path("myPayout").isNull)
     }
 
     /**
@@ -568,7 +597,9 @@ class WireShapeContractTest {
                     listOf(
                         ReceivedChallengeItem(
                             challengeId = 1L,
+                            betType = BetType.TEXT,
                             betContent = "b",
+                            betPoint = null,
                             challengeDate = LocalDate.of(2026, 8, 6),
                             deadline = LocalDateTime.of(2026, 8, 7, 0, 0),
                             createdAt = LocalDateTime.of(2026, 8, 6, 12, 0),
@@ -579,7 +610,6 @@ class WireShapeContractTest {
                                 mission = "m",
                             ),
                             participantCount = 3,
-                            rejectRule = RejectRule.CANCEL_ALL,
                             members = listOf(memberDto()),
                         ),
                     ),
@@ -590,15 +620,16 @@ class WireShapeContractTest {
         val item = data.path("challenges").first()
         assertKeys(
             setOf(
-                "challengeId", "betContent", "challengeDate", "deadline", "createdAt", "opponent",
-                "participantCount", "rejectRule", "members",
+                "challengeId", "betType", "betContent", "betPoint", "challengeDate", "deadline", "createdAt", "opponent",
+                "participantCount", "members",
             ),
             item,
             "ReceivedChallengeItem",
         )
         assertKeys(setOf("id", "nickname", "profileImageUrl", "mission"), item.path("opponent"), "ReceivedChallengeOpponentDto")
         assertKeys(memberKeys, item.path("members").first(), "MemberDto")
-        assertEquals("CANCEL_ALL", item.path("rejectRule").asText())
+        // 🔴 G29 — rejectRule 은 삭제된 키다. assertKeys 는 늘어난 키를 허용하므로 따로 본다.
+        assertTrue(!item.has("rejectRule"), "받은 도전장에 삭제된 rejectRule 키가 다시 나간다")
     }
 
     /** 시작 대기 (group-challenge 계약 §8). `canStartNow` 는 non-null Boolean 이고 값까지 본다. */
@@ -611,10 +642,11 @@ class WireShapeContractTest {
                         WaitingChallengeItem(
                             challengeId = 24L,
                             sentByMe = true,
-                            rejectRule = RejectRule.CONTINUE,
                             canStartNow = true,
                             myMission = "운동",
-                            bet = "치킨",
+                            betType = BetType.POINT,
+                            betContent = null,
+                            betPoint = 5_000L,
                             deadline = LocalDateTime.of(2026, 11, 21, 0, 0),
                             members = listOf(memberDto()),
                         ),
@@ -625,13 +657,17 @@ class WireShapeContractTest {
         assertKeys(setOf("challenges"), data, "WaitingChallengesData")
         val item = data.path("challenges").first()
         assertKeys(
-            setOf("challengeId", "sentByMe", "rejectRule", "canStartNow", "myMission", "bet", "deadline", "members"),
+            setOf(
+                "challengeId", "sentByMe", "canStartNow", "myMission", "betType", "betContent", "betPoint",
+                "deadline", "members",
+            ),
             item,
             "WaitingChallengeItem",
         )
         // 🔴 Boolean 은 is 접두어 규칙과 무관하게 그대로의 이름으로 나가야 한다.
         assertEquals(true, item.path("canStartNow").asBoolean(false))
         assertEquals(true, item.path("sentByMe").asBoolean(false))
+        assertTrue(!item.has("rejectRule"), "시작 대기에 삭제된 rejectRule 키가 다시 나간다(G29)")
         assertEquals("2026-11-21 00:00:00", item.path("deadline").asText())
         assertKeys(memberKeys, item.path("members").first(), "MemberDto")
         assertEquals(false, item.path("members").first().path("isChallenger").asBoolean(true), "isChallenger 키 그대로")
@@ -683,7 +719,24 @@ class WireShapeContractTest {
         assertEquals("SIGNED", me.path("response").asText())
         assertEquals("2026-08-03 11:20:00", me.path("signedAt").asText())
         assertEquals(false, data.path("canStartNow").asBoolean(true))
-        assertEquals("CANCEL_ALL", data.path("rejectRule").asText())
+        assertTrue(!data.has("rejectRule"), "상세에 삭제된 rejectRule 키가 다시 나간다(G29)")
+        // TEXT 판 — settlementSentence 는 키 존재 + null (P15, POINT ⟺ non-null).
+        assertTrue(data.has("settlementSentence") && data.path("settlementSentence").isNull, "TEXT 상세의 settlementSentence 는 키 존재 + null")
+    }
+
+    /** P15 — POINT 상세의 settlementSentence 는 non-null 문자열이다. */
+    @Test
+    fun `ChallengeDetailResponse - POINT 판은 settlementSentence 가 문자열로 나간다`() {
+        val sentence = "판돈은 이기거나 비긴 사람이 나눠 갖고, 그런 사람이 없으면 사라진다. 기권하면 건 포인트를 돌려받지 못한다."
+        val data = dataOf(
+            ChallengeDetailResponse(
+                detailData().copy(betType = BetType.POINT, betContent = null, betPoint = 10_000L, pot = 20_000L, settlementSentence = sentence),
+            ),
+        )
+        assertKeys(detailKeys, data, "ChallengeDetailData (POINT)")
+        assertTrue(data.path("settlementSentence").isTextual, "settlementSentence 는 문자열")
+        assertEquals(sentence, data.path("settlementSentence").asText())
+        assertTrue(!data.has("rejectRule"), "상세에 삭제된 rejectRule 키가 다시 나간다(G29)")
     }
 
     /**
@@ -710,7 +763,10 @@ class WireShapeContractTest {
         val p = data.path("participants")[1]
         assertKeys(participantKeys, p, "ParticipantDto (대기자)")
         assertTrue(data.path("ruleSentence").isNull, "ruleSentence 키가 있고 값이 null 이어야 한다 — 앱이 이 값으로 행 표시를 정한다")
-        listOf("profileImageUrl", "mission", "signature", "signedAt", "outcome", "verification").forEach {
+        // TEXT 판 — betPoint·pot 은 null 이어도 키가 남는다(point-bet §0.4).
+        assertTrue(data.path("betPoint").isNull, "betPoint 키가 있고 값이 null 이어야 한다")
+        assertTrue(data.path("pot").isNull, "pot 키가 있고 값이 null 이어야 한다")
+        listOf("profileImageUrl", "mission", "signature", "signedAt", "outcome", "verification", "payout").forEach {
             assertTrue(p.path(it).isNull, "$it 키가 있고 값이 null 이어야 한다")
         }
         val raw = mapper.writeValueAsString(ChallengeDetailResponse(detailData().copy(participants = listOf(waiting))))
@@ -847,16 +903,71 @@ class WireShapeContractTest {
         assertEquals(false, v.path("photoDeleted").asBoolean(), "반려는 삭제가 아니다")
     }
 
+    /**
+     * point-bet §0.2·§0.4·§0.5 — POINT 판 상세. `betContent` 는 키째 null, `betPoint`·`pot`·`payout` 은 **JSON number**
+     * (문자열 아님). 정산된 SIGNED 참가자는 받은 게 없어도 `0`, 미서명은 null.
+     */
+    @Test
+    fun `ChallengeDetailResponse - POINT 판은 betContent null + betPoint pot payout 이 JSON number`() {
+        val loser = participantDto().copy(userId = 2L, isMe = false, isChallenger = false, outcome = Outcome.LOSE, payout = 0L)
+        val rejected = participantDto().copy(
+            userId = 3L, isMe = false, isChallenger = false, response = ParticipantResponse.REJECTED,
+            mission = null, signature = null, signedAt = null, verification = null, payout = null,
+        )
+        val winner = participantDto().copy(outcome = Outcome.WIN, payout = 20_000L)
+        val response = ChallengeDetailResponse(
+            detailData().copy(
+                status = ChallengeStatus.COMPLETED,
+                betType = BetType.POINT,
+                betContent = null,
+                betPoint = 10_000L,
+                pot = 20_000L,
+                participants = listOf(winner, loser, rejected),
+            ),
+        )
+        val data = dataOf(response)
+        assertKeys(detailKeys, data, "ChallengeDetailData (POINT)")
+        assertEquals("POINT", data.path("betType").asText())
+        assertTrue(data.has("betContent") && data.path("betContent").isNull, "POINT 의 betContent 는 키가 있고 null")
+        assertTrue(data.path("betPoint").isIntegralNumber)
+        assertTrue(data.path("pot").isIntegralNumber)
+        assertEquals(20_000L, data.path("pot").asLong())
+        val ps = data.path("participants")
+        assertTrue(ps[0].path("payout").isIntegralNumber)
+        assertEquals(20_000L, ps[0].path("payout").asLong())
+        assertTrue(ps[1].path("payout").isIntegralNumber, "받은 게 없는 SIGNED 는 0 (null 아님)")
+        assertEquals(0L, ps[1].path("payout").asLong())
+        assertTrue(ps[2].has("payout") && ps[2].path("payout").isNull, "미서명은 payout null")
+        val raw = mapper.writeValueAsString(response)
+        assertTrue(raw.contains(""""betContent":null"""), "원문에 betContent 가 null 로 남아야 한다. actual=$raw")
+        assertTrue(raw.contains(""""betPoint":10000"""), "betPoint 는 따옴표 없는 number. actual=$raw")
+        assertTrue(raw.contains(""""pot":20000"""), "pot 은 따옴표 없는 number. actual=$raw")
+    }
+
+    /** 🔴 옛 `bet` 키가 어느 목록에서도 되살아나지 않는다 — §0.2 는 `bet` 을 삭제하고 3필드로 통일했다. */
+    @Test
+    fun `옛 bet 키는 어떤 응답에도 없다`() {
+        val active = ActiveChallengeDto(
+            challengeId = 1L, status = ChallengeStatus.IN_PROGRESS, myResult = null,
+            deadline = LocalDateTime.of(2026, 8, 7, 0, 0),
+            betType = BetType.TEXT, betContent = "b", betPoint = null, myPayout = null,
+            me = ActiveChallengeMeDto(mission = "m", verificationStatus = VerificationStatus.PENDING),
+            others = emptyList(),
+        )
+        val raw = mapper.writeValueAsString(ActiveChallengeResponse(ActiveChallengeListData(listOf(active))))
+        assertTrue(!raw.contains(""""bet":"""), "옛 bet 키가 남아 있다. actual=$raw")
+    }
+
     // ─── fixtures ────────────────────────────────────────────────
 
     private val detailKeys = setOf(
-        "challengeId", "status", "challengeDate", "deadline", "betContent",
-        "rejectRule", "ruleSentence", "canStartNow", "participants", "contract",
+        "challengeId", "status", "challengeDate", "deadline", "betType", "betContent", "betPoint", "pot",
+        "ruleSentence", "settlementSentence", "canStartNow", "participants", "contract",
     )
 
     private val participantKeys = setOf(
         "userId", "nickname", "profileImageUrl", "isMe", "isChallenger", "response",
-        "mission", "signature", "signedAt", "forfeited", "outcome", "verification",
+        "mission", "signature", "signedAt", "forfeited", "outcome", "verification", "payout",
     )
 
     private val memberKeys = setOf("userId", "nickname", "profileImageUrl", "isChallenger", "response")
@@ -900,6 +1011,7 @@ class WireShapeContractTest {
         forfeited = false,
         outcome = null,
         verification = verifiedDto(),
+        payout = null,
     )
 
     // ─── friend-record ───────────────────────────────────────────
@@ -919,7 +1031,9 @@ class WireShapeContractTest {
                         deadline = LocalDateTime.of(2026, 11, 23, 0, 0),
                         myMission = null,
                         friendMission = "물 2L 마시기",
-                        bet = "밥 사기",
+                        betType = BetType.TEXT,
+                        betContent = "밥 사기",
+                        betPoint = null,
                         participantCount = 3,
                     ),
                 ),
@@ -932,7 +1046,10 @@ class WireShapeContractTest {
 
         val card = data.path("ongoing").first()
         assertKeys(
-            setOf("challengeId", "status", "sentByMe", "myResponse", "deadline", "myMission", "friendMission", "bet", "participantCount"),
+            setOf(
+                "challengeId", "status", "sentByMe", "myResponse", "deadline", "myMission", "friendMission",
+                "betType", "betContent", "betPoint", "participantCount",
+            ),
             card,
             "FriendOngoingDto",
         )
@@ -953,7 +1070,9 @@ class WireShapeContractTest {
                         challengeDate = LocalDate.of(2026, 11, 2),
                         myMission = "운동 1시간",
                         friendMission = "책 30페이지",
-                        bet = "커피 사기",
+                        betType = BetType.POINT,
+                        betContent = null,
+                        betPoint = 1L,
                         myResult = Outcome.BOTH_LOSE,
                         participantCount = 3,
                     ),
@@ -969,7 +1088,10 @@ class WireShapeContractTest {
 
         val card = data.path("challenges").first()
         assertKeys(
-            setOf("challengeId", "challengeDate", "myMission", "friendMission", "bet", "myResult", "participantCount"),
+            setOf(
+                "challengeId", "challengeDate", "myMission", "friendMission", "betType", "betContent", "betPoint",
+                "myResult", "participantCount",
+            ),
             card,
             "FriendChallengeDto",
         )
@@ -983,10 +1105,14 @@ class WireShapeContractTest {
         status = ChallengeStatus.IN_PROGRESS,
         challengeDate = "2026-08-03",
         deadline = LocalDateTime.of(2026, 8, 4, 0, 0),
+        betType = BetType.TEXT,
         betContent = "커피 사기",
-        rejectRule = RejectRule.CANCEL_ALL,
+        betPoint = null,
+        pot = null,
         // 2명 — 본문에 규칙 문장이 없다. null 이어도 키는 남는다(아래 null 테스트).
         ruleSentence = null,
+        // TEXT — 정산 문장 없음(P15).
+        settlementSentence = null,
         canStartNow = false,
         participants = listOf(participantDto()),
         contract = ContractDto(content = "본문", isFinalized = true),

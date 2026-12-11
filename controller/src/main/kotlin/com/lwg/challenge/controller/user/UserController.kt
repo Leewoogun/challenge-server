@@ -36,12 +36,13 @@ class UserController(
     @GetMapping("/me")
     @Operation(
         summary = "본인 정보 조회",
-        description = "Bearer 토큰의 userId 로 id, kakaoId, nickname, profileImageUrl 반환.",
+        description = "Bearer 토큰의 userId 로 id, kakaoId, nickname, profileImageUrl, points(현재 포인트 잔액) 반환.",
     )
     @SecurityRequirement(name = "bearerAuth")
     fun getMe(): UserInfoResponse {
         val me = currentUserId()
-        val user = userService.getMe(me)
+        val view = userService.getMe(me)
+        val user = view.user
         return UserInfoResponse(
             data = UserInfoData(
                 id = user.id ?: error("영속 user 의 id 가 null 일 수 없습니다"),
@@ -50,6 +51,7 @@ class UserController(
                 kakaoId = user.kakaoId ?: error("탈퇴하지 않은 user 의 kakaoId 가 null 일 수 없습니다"),
                 nickname = user.nickname,
                 profileImageUrl = user.profileImageUrl,
+                points = view.points,
             ),
         )
     }

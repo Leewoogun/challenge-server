@@ -124,6 +124,7 @@ internal class FakeChallenges : ChallengeRepository {
     }
 
     /** 탈퇴 전용 — 이 테스트가 다루는 경로가 아니다 (`WithdrawalServiceTest` 소관). */
+    override fun findPendingSentByForUpdate(userId: Long): List<Challenge> = emptyList()
     override fun deletePendingSentBy(userId: Long): Int = 0
 }
 

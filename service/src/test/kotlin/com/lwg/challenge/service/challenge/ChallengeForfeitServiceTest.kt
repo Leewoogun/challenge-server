@@ -14,6 +14,8 @@ import com.lwg.challenge.domain.notification.NotificationType
 import com.lwg.challenge.domain.verification.Verification
 import com.lwg.challenge.domain.verification.VerificationStatus
 import com.lwg.challenge.service.notification.ChallengeNotificationEvent
+import com.lwg.challenge.service.point.FakePointRepository
+import com.lwg.challenge.service.point.PointService
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -58,12 +60,14 @@ class ChallengeForfeitServiceTest {
     /** 마감(2026-08-25 00:00 KST) 하루 전 오후 — **기권은 마감 전에 일어난다.** */
     private val clock = Clock.fixed(Instant.parse("2026-08-24T05:00:00Z"), KstTime.ZONE)
     private val now = LocalDateTime.now(clock)
+    private val points = FakePointRepository()
 
     private val judgementService = ChallengeJudgementService(
         challenges,
         verifications,
         userRecords,
         clock,
+        PointService(points),
     )
 
     private val service = ChallengeForfeitService(
@@ -390,7 +394,7 @@ class ChallengeForfeitServiceTest {
         val afterDeadline = Clock.fixed(Instant.parse("2026-08-24T15:05:00Z"), KstTime.ZONE)
         val runner = ChallengeJudgementRunner(
             challenges,
-            ChallengeJudgementService(challenges, verifications, userRecords, afterDeadline),
+            ChallengeJudgementService(challenges, verifications, userRecords, afterDeadline, PointService(points)),
             // AI 검증은 비활성 배선이다 (ai-verification). 기권 건은 `COMPLETED` 라 애초에
             // 검증 대상 쿼리(`IN_PROGRESS`)에 걸리지도 않는다 — 이 테스트가 그 사실도 지킨다.
             disabledMissionVerificationRunner(challenges, verifications),

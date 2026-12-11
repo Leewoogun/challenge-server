@@ -145,9 +145,8 @@ interface ChallengeRepository {
      * ⚠️ **읽기 경로에서 부르지 마라.** 조회에 쓰면 사용자 요청이 서로를 막기 시작한다.
      * 상태를 전이시키는 트랜잭션의 **첫 문장**으로만 쓴다 (그래야 잠금 순서가 하나로 고정된다).
      *
-     * ⚠️ 배치 판정(`findDueByStatus` → `judge`)은 이 잠금을 타지 않는다. 배치와 기권이 같은
-     * row 에서 정확히 겹치는 구간은 여전히 열려 있고, 그건 `judge` 자신의 `IN_PROGRESS`
-     * 재확인이 트랜잭션 안에서 막는 범위까지다 (`ChallengeJudgementService` KDoc).
+     * 배치 판정·만료(`findDueByStatus` → `judge`/`expire`)도 point-bet 부터 이 잠금을 탄다 — 돈이 걸리면서
+     * 배치와 기권·취소의 경합이 이중 지급·이중 환불 경로가 되기 때문이다 (`ChallengeJudgementService` KDoc).
      */
     fun findByIdForUpdate(id: Long): Challenge?
 
@@ -262,6 +261,17 @@ interface ChallengeRepository {
     fun deleteById(id: Long)
 
     /**
+     * [userId] 가 **challenger 인 `PENDING`** 챌린지 전부 + **행 잠금**(`PESSIMISTIC_WRITE`), id 오름차순. **회원탈퇴 전용** (point-bet O1).
+     *
+     * [deletePendingSentBy] 로 지우기 **전에** 서명자 전원에게 판돈을 환불하려고 읽는다(계약 §5 탈퇴 경로).
+     * 탈퇴 트랜잭션의 **첫 문장**으로만 부른다 — 잠금 순서(챌린지 행 → 사용자 행)를 고정하기 위해서다.
+     *
+     * 🔴 술어가 [deletePendingSentBy] 와 **같아야 한다**(`status = PENDING ∧ challenger = userId`) — 갈리면
+     * 환불한 집합과 지운 집합이 달라진다. 호출부는 두 결과의 건수를 대조한다.
+     */
+    fun findPendingSentByForUpdate(userId: Long): List<Challenge>
+
+    /**
      * [userId] 가 **challenger 인 `PENDING`** 챌린지를 전부 물리 삭제(그룹이면 서명한 다른 사람이 있어도 통째로). **회원탈퇴 전용** (mypage T-B4).
      *
      * ## 🔴 왜 보낸 것만 지우고 받은 것은 두는가 — 정책의 절반이 반대 방향이다
@@ -290,7 +300,9 @@ interface ChallengeRepository {
      * ⚠️ `IN_PROGRESS`·`COMPLETED` 는 **절대 대상이 아니다.** 조건이 `status = 'PENDING'`
      * 리터럴로 고정돼 있어 다른 상태가 흘러들 수 없다 (`ChallengeJpaRepository` 의 같은 판단).
      *
-     * @return 삭제된 row 수. 호출부는 로그에만 쓴다 — 0 건도 정상이다.
+     * 🔴 술어가 [findPendingSentByForUpdate] 와 같아야 한다 (point-bet — 탈퇴 환불 집합 = 삭제 집합).
+     *
+     * @return 삭제된 row 수. 0 건도 정상이다. 탈퇴 경로는 [findPendingSentByForUpdate] 건수와 대조한다.
      */
     fun deletePendingSentBy(userId: Long): Int
 }

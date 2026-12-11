@@ -12,6 +12,8 @@ import java.time.LocalDateTime
  *
  * @param result 역할로 적은 1:1 결과([PairResult]). 참가자별 outcome 으로 풀린다.
  * @param forfeitedBy 기권한 사람의 userId.
+ * @param betContent TEXT 내기 문구 — [bet] 을 주지 않으면 `Bet.Text(betContent)` 가 된다(point-bet 이전 호출부 무변경).
+ * @param bet 내기를 직접 지정(POINT 테스트용). 주면 [betContent] 는 무시된다.
  */
 fun oneOnOne(
     id: Long?,
@@ -30,6 +32,7 @@ fun oneOnOne(
     challengerSignature: String? = "{\"v\":1,\"g\":1000,\"s\":[[1,2,3,4]]}",
     opponentSignature: String? = "{\"v\":1,\"g\":1000,\"s\":[[5,6,7,8]]}",
     opponentSignedAt: LocalDateTime? = createdAt,
+    bet: Bet? = null,
 ): Challenge {
     val opponentSigned = status == ChallengeStatus.IN_PROGRESS || status == ChallengeStatus.COMPLETED
     return Challenge(
@@ -56,11 +59,10 @@ fun oneOnOne(
                 forfeited = forfeitedBy == opponentId,
             ),
         ),
-        betContent = betContent,
+        bet = bet ?: Bet.Text(betContent),
         challengeDate = challengeDate,
         deadline = deadline,
         status = status,
-        rejectRule = RejectRule.CANCEL_ALL,
         createdAt = createdAt,
         completedAt = completedAt,
     )

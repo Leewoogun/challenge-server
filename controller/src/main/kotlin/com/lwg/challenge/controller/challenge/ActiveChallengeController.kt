@@ -1,5 +1,7 @@
 package com.lwg.challenge.controller.challenge
 
+import com.lwg.challenge.controller.challenge.dto.wirePoint
+import com.lwg.challenge.controller.challenge.dto.wireContent
 import com.lwg.challenge.controller.challenge.dto.ActiveChallengeDto
 import com.lwg.challenge.controller.challenge.dto.ActiveChallengeListData
 import com.lwg.challenge.controller.challenge.dto.ActiveChallengeMeDto
@@ -65,7 +67,11 @@ class ActiveChallengeController(
         myResult = myResult,
         // deadline 은 이미 KST LocalDateTime (ADR-0010) — 변환 없이 그대로 직렬화된다.
         deadline = deadline,
-        bet = bet,
+        betType = bet.type,
+        betContent = bet.wireContent,
+        betPoint = bet.wirePoint,
+        // TEXT · 정산 전 null 은 서비스가 확정했다(§0.4).
+        myPayout = myPayout,
         me = ActiveChallengeMeDto(
             mission = myMission,
             verificationStatus = myVerificationStatus,

@@ -1,9 +1,10 @@
 package com.lwg.challenge.service.challenge
 
+import com.lwg.challenge.domain.challenge.Bet
 import com.lwg.challenge.domain.challenge.Challenge
-import com.lwg.challenge.domain.challenge.RejectRule
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 /**
  * 계약서 본문 템플릿 (soul-oath).
@@ -45,56 +46,88 @@ object ContractContent {
     /** 본문에 오르는 당사자 1명 — 거절·제외된 사람은 호출부가 뺀다(계약 §2.3). */
     data class Party(val nickname: String, val mission: String?)
 
-    /** G3 규칙 문장 (design §3.2, G23②). 화면 `ruleSentence` 슬롯도 이 문자열이다. */
-    const val RULE_CANCEL_ALL = "한 명이라도 거절하면 이 맹세는 깨진다."
+    /**
+     * 규칙 문장 (design §3.2, G23②). 화면 `ruleSentence` 슬롯도 이 문자열이다.
+     *
+     * G29 — 거절 규칙은 항상 "남은 사람끼리 진행" 이라 문장도 이것 하나다(`CANCEL_ALL` 문장 폐기).
+     */
     const val RULE_CONTINUE = "거절하거나 시작 전까지 응답하지 않은 사람은 빠지고, 남은 사람끼리 맹세를 지킨다."
 
-    fun ruleSentenceOf(rule: RejectRule): String = when (rule) {
-        RejectRule.CANCEL_ALL -> RULE_CANCEL_ALL
-        RejectRule.CONTINUE -> RULE_CONTINUE
-    }
+    /** 정산 문장 (point-bet P15, 계약 §3.3 — 2026-12-10 사용자 확정). `POINT` 에만 들어간다. */
+    const val SETTLEMENT_POINT = "판돈은 이기거나 비긴 사람이 나눠 갖고, 그런 사람이 없으면 사라진다. 기권하면 건 포인트를 돌려받지 못한다."
 
     /**
-     * 이 챌린지의 계약서에 들어가는 규칙 — **생성 시 3명 이상**이었을 때만이다. 2명은 null(본문 바이트 동일).
+     * 이 챌린지의 계약서에 들어가는 규칙 문장 — **생성 시 3명 이상**이었을 때만 [RULE_CONTINUE]. 2명은 null(본문 바이트 동일).
      * 사람이 빠져 2명이 돼도 서명한 규칙은 남는다(참가자 행은 지워지지 않으므로 생성 시 인원 = 참가자 수).
      *
-     * 🔴 본문 렌더([render] 의 `rule`)와 상세 응답의 `ruleSentence` 가 **둘 다 이 함수**를 쓴다(group-challenge G24) —
+     * 🔴 본문 렌더([render] 의 `ruleSentence`)와 상세 응답의 `ruleSentence` 가 **둘 다 이 함수**를 쓴다(group-challenge G24) —
      * 앱이 본문을 파싱하거나 문장 사본을 두지 않게, 그리고 두 출처가 갈리지 않게.
      */
-    fun ruleOf(challenge: Challenge): RejectRule? = if (challenge.participants.size >= 3) challenge.rejectRule else null
+    fun ruleSentenceOf(challenge: Challenge): String? = if (challenge.participants.size >= 3) RULE_CONTINUE else null
 
-    fun ruleSentenceOf(challenge: Challenge): String? = ruleOf(challenge)?.let(::ruleSentenceOf)
+    /**
+     * 내기의 정산 문장 — `POINT` ⟺ [SETTLEMENT_POINT], `TEXT` 면 null (point-bet P15).
+     *
+     * 🔴 본문 렌더([render] 가 `bet` 으로 부른다)와 상세 응답의 `settlementSentence`([settlementSentenceOf] (challenge))가
+     * **둘 다 이 함수**를 쓴다 — [ruleSentenceOf] 와 같은 원칙(G24).
+     */
+    fun settlementSentenceOf(bet: Bet): String? = when (bet) {
+        is Bet.Text -> null
+        is Bet.Point -> SETTLEMENT_POINT
+    }
+
+    fun settlementSentenceOf(challenge: Challenge): String? = settlementSentenceOf(challenge.bet)
 
     /**
      * @param parties 본문 순서(신청자 → 초대 순 — 나 기준이 아니다, 문서는 모두에게 같다). 2명 이상.
      *   미션이 **null 이면 아직 수락 전**이라 [PENDING_MISSION] 이 들어간다.
+     * @param bet 내기. 본문 내기 행은 [betLineOf] 가 만든다(point-bet 계약 §3.3).
      * @param challengeDate 챌린지 날짜. 마감은 이 날짜의 `24:00` 으로 적는다(아래 "마감 표기" 참조).
      * @param oathDate 머리말의 맹세 날짜 = **신청자가 서명한 날**(`challenges.created_at` 의 날짜).
      *   응답 시 재렌더에도 같은 값을 넘긴다 — 아래 "머리말 날짜" 참조.
-     * @param rule 규칙 문장. **null 이면 넣지 않는다** — 생성 시 2명이던 챌린지다. 🔴 2명의 본문은
-     *   group-challenge 이전과 **바이트 동일**해야 한다(`ContractContentTest`).
+     * @param ruleSentence 규칙 문장([ruleSentenceOf]). **null 이면 넣지 않는다** — 생성 시 2명이던 챌린지다. 🔴 2명의
+     *   `TEXT` 본문은 group-challenge 이전과 **바이트 동일**해야 한다(`ContractContentTest`).
+     *
+     * 정산 문장([settlementSentenceOf])은 `bet` 이 `POINT` 일 때만 규칙 문장 바로 다음 줄(없으면 빈 줄 다음 첫 줄),
+     * 맺음말 바로 앞에 들어간다(계약 §3.3). `TEXT` 본문은 바이트 동일.
      */
     fun render(
         parties: List<Party>,
-        betContent: String,
+        bet: Bet,
         challengeDate: LocalDate,
         oathDate: LocalDate,
-        rule: RejectRule?,
+        ruleSentence: String?,
     ): String {
         require(parties.size >= 2) { "계약서 당사자는 2명 이상이다: ${parties.size}" }
         val date = challengeDate.format(DATE)
         val signedDate = oathDate.format(DATE)
         val missions = parties.joinToString("\n") { "· ${it.nickname}의 미션: ${it.mission ?: PENDING_MISSION}" }
-        val ruleLine = rule?.let { ruleSentenceOf(it) + "\n" }.orEmpty()
+        val ruleLine = ruleSentence?.let { it + "\n" }.orEmpty()
+        val settlementLine = settlementSentenceOf(bet)?.let { it + "\n" }.orEmpty()
 
         return "영혼의 맹세\n\n" +
             "$signedDate, ${subjectOf(parties.map { it.nickname })}\n" +
             "아래의 약속을 걸고 맹세한다.\n\n" +
             "$missions\n" +
-            "· 내기: $betContent\n" +
+            "· 내기: ${betLineOf(bet)}\n" +
             "· 마감: $date 24:00\n\n" +
             ruleLine +
+            settlementLine +
             "서명한 맹세는 무를 수 없다."
+    }
+
+    /**
+     * 본문 내기 행의 값 (point-bet 계약 §3.3).
+     *
+     * - `TEXT`: 문구 그대로 — 🔴 point-bet 이전과 **바이트 동일**(`ContractContentTest` 회귀).
+     * - `POINT`: `10,000 포인트` — 1인당 금액, 천 단위 쉼표. 🔴 [Locale.US] 고정: JVM 기본 로케일에 따라
+     *   구분자가 바뀌면 박제되는 본문이 서버마다 달라진다.
+     *
+     * 정산 문장은 여기가 아니라 [settlementSentenceOf] 가 만든다(P15).
+     */
+    private fun betLineOf(bet: Bet): String = when (bet) {
+        is Bet.Text -> bet.content
+        is Bet.Point -> "%,d 포인트".format(Locale.US, bet.amount)
     }
 
     /**

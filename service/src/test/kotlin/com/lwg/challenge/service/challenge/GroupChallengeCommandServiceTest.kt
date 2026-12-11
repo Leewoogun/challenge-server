@@ -4,7 +4,6 @@ import com.lwg.challenge.core.time.KstTime
 import com.lwg.challenge.domain.challenge.Challenge
 import com.lwg.challenge.domain.challenge.ChallengeStatus
 import com.lwg.challenge.domain.challenge.ParticipantResponse
-import com.lwg.challenge.domain.challenge.RejectRule
 import com.lwg.challenge.domain.common.ResponseCode
 import com.lwg.challenge.domain.common.exception.BusinessException
 import com.lwg.challenge.domain.friend.Friendship
@@ -14,6 +13,8 @@ import com.lwg.challenge.domain.notification.NotificationType
 import com.lwg.challenge.domain.user.User
 import com.lwg.challenge.domain.user.UserStatus
 import com.lwg.challenge.domain.verification.VerificationStatus
+import com.lwg.challenge.service.point.FakePointRepository
+import com.lwg.challenge.service.point.PointService
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -55,6 +56,7 @@ class GroupChallengeCommandServiceTest {
     private val verifications = FakeVerificationRepository()
     private val contracts = FakeContractRepository()
     private val events = RecordingEventPublisher()
+    private val points = FakePointRepository()
 
     private fun service(clock: Clock = this.clock) = ChallengeCommandService(
         challengeRepository = challenges,
@@ -64,6 +66,7 @@ class GroupChallengeCommandServiceTest {
         contractRepository = contracts,
         clock = clock,
         eventPublisher = events,
+        pointService = PointService(points),
     )
 
     @BeforeEach
@@ -84,8 +87,8 @@ class GroupChallengeCommandServiceTest {
         }
     }
 
-    private fun create(invitees: List<Long>, rule: String? = "CONTINUE"): Challenge =
-        service().create(me, invitees, "운동", "치킨", TODAY, SIG, rule)
+    private fun create(invitees: List<Long>): Challenge =
+        service().create(me, invitees, "운동", "TEXT", "치킨", null, TODAY, SIG)
 
     private fun stored(id: Long): Challenge = challenges.findById(id)!!
 
@@ -105,26 +108,11 @@ class GroupChallengeCommandServiceTest {
             listOf(ParticipantResponse.SIGNED, ParticipantResponse.WAITING, ParticipantResponse.WAITING, ParticipantResponse.WAITING),
             stored(c.id!!).participants.map { it.response },
         )
-        assertEquals(RejectRule.CONTINUE, stored(c.id!!).rejectRule)
         assertEquals(ChallengeStatus.PENDING, c.status)
     }
 
     @Test
-    fun `생성 - 초대 1명이면 CONTINUE 를 보내도 CANCEL_ALL 로 저장된다`() {
-        val c = service().create(me, listOf(minsu), "운동", "치킨", TODAY, SIG, "CONTINUE")
-
-        assertEquals(RejectRule.CANCEL_ALL, stored(c.id!!).rejectRule)
-    }
-
-    @Test
-    fun `생성 - 규칙을 생략하면 CANCEL_ALL 이다`() {
-        val c = create(listOf(minsu, jiyeon), rule = null)
-
-        assertEquals(RejectRule.CANCEL_ALL, stored(c.id!!).rejectRule)
-    }
-
-    @Test
-    fun `생성 - 초대 목록 검증은 빈 목록 → 개수 → 중복 → 본인 → 규칙 순이다`() {
+    fun `생성 - 초대 목록 검증은 빈 목록 → 개수 → 중복 → 본인 순이다`() {
         assertEquals(ResponseCode.SNACKBAR_ERROR to ChallengeCommandService.MSG_OPPONENTS_EMPTY, code { create(emptyList()) })
         assertEquals(
             ResponseCode.SNACKBAR_ERROR to ChallengeCommandService.MSG_TOO_MANY_OPPONENTS,
@@ -135,10 +123,6 @@ class GroupChallengeCommandServiceTest {
             code { create(listOf(minsu, minsu)) },
         )
         assertEquals(ResponseCode.SNACKBAR_ERROR to ChallengeCommandService.MSG_SELF_CHALLENGE, code { create(listOf(minsu, me)) })
-        assertEquals(
-            ResponseCode.SNACKBAR_ERROR to ChallengeCommandService.MSG_REJECT_RULE_INVALID,
-            code { create(listOf(minsu, jiyeon), rule = "MAJORITY") },
-        )
         assertTrue(challenges.all().isEmpty(), "거부된 요청은 아무것도 저장하지 않는다")
     }
 
@@ -177,7 +161,7 @@ class GroupChallengeCommandServiceTest {
 
     @Test
     fun `생성 - 1대1 신청 알림은 그룹 변형 없이 나간다`() {
-        service().create(me, listOf(minsu), "운동", "치킨", TODAY, SIG, null)
+        service().create(me, listOf(minsu), "운동", "TEXT", "치킨", null, TODAY, SIG)
 
         assertEquals(null, events.challengeEvents().single().group, "2명 문구가 바이트 그대로여야 한다")
     }
@@ -196,13 +180,13 @@ class GroupChallengeCommandServiceTest {
 
     @Test
     fun `계약서 - 수락할 때마다 다시 렌더되고 시작하면 확정된다`() {
-        val c = create(listOf(minsu, jiyeon), rule = "CANCEL_ALL")
+        val c = create(listOf(minsu, jiyeon))
         service().accept(minsu, c.id!!, "독서", SIG)
 
         val partial = contracts.findByChallengeId(c.id!!)!!
         assertTrue(partial.content.contains("· 민수의 미션: 독서"), partial.content)
         assertTrue(partial.content.contains("· 지연의 미션: (수락 시 기재)"), partial.content)
-        assertTrue(partial.content.contains(ContractContent.RULE_CANCEL_ALL), partial.content)
+        assertTrue(partial.content.contains(ContractContent.RULE_CONTINUE), partial.content)
         assertFalse(partial.isFinalized)
 
         service().accept(jiyeon, c.id!!, "물 2L", SIG)
@@ -303,21 +287,49 @@ class GroupChallengeCommandServiceTest {
     // ─── 4. 거절 ─────────────────────────────────────────────────
 
     @Test
-    fun `거절 - CANCEL_ALL 은 한 명의 거절로 파기되고 나머지에게 파기 문구가 간다`() {
-        val c = create(listOf(minsu, jiyeon), rule = "CANCEL_ALL")
+    fun `거절 - G29 3명에서 한 명이 거절해도 대기자가 남으면 파기되지 않고 계속 PENDING 이다`() {
+        val c = create(listOf(minsu, jiyeon, hyunwoo))
         service().accept(minsu, c.id!!, "독서", SIG)
         events.clear()
 
         val after = service().reject(jiyeon, c.id!!)
 
-        assertEquals(ChallengeStatus.REJECTED, after.status)
-        assertEquals(setOf(me, minsu), events.challengeEvents().map { it.recipientId }.toSet())
-        assertTrue(events.challengeEvents().all { it.type == NotificationType.CHALLENGE_REJECTED && it.group == GroupNotice.RejectedCanceled })
+        assertEquals(ChallengeStatus.PENDING, after.status)
+        assertEquals(setOf(me, minsu, hyunwoo), events.challengeEvents().map { it.recipientId }.toSet())
+        assertTrue(
+            events.challengeEvents().all { it.type == NotificationType.CHALLENGE_REJECTED && it.group == null },
+            "G29 — 파기 문구(RejectedCanceled)는 만들지 않는다",
+        )
         assertTrue(verifications.all().isEmpty())
     }
 
     @Test
-    fun `거절 - CONTINUE 에서 대기자가 남으면 나만 빠진다`() {
+    fun `거절 - G29 신청자 빼고 전원 거절로 파기돼도 파기 문구(RejectedCanceled)는 나가지 않는다`() {
+        val c = create(listOf(minsu, jiyeon))
+        service().reject(minsu, c.id!!)
+        events.clear()
+
+        val after = service().reject(jiyeon, c.id!!)
+
+        assertEquals(ChallengeStatus.REJECTED, after.status)
+        assertEquals(setOf(me), events.challengeEvents().map { it.recipientId }.toSet())
+        assertTrue(events.challengeEvents().none { it.group == GroupNotice.RejectedCanceled })
+        assertTrue(events.challengeEvents().all { it.type == NotificationType.CHALLENGE_REJECTED && it.group == null })
+    }
+
+    @Test
+    fun `거절 - 1대1 거절은 현행대로 파기(REJECTED)다`() {
+        val c = service().create(me, listOf(minsu), "운동", "TEXT", "치킨", null, TODAY, SIG)
+        events.clear()
+
+        val after = service().reject(minsu, c.id!!)
+
+        assertEquals(ChallengeStatus.REJECTED, after.status)
+        assertEquals(null, events.challengeEvents().single().group, "2명 문구 그대로")
+    }
+
+    @Test
+    fun `거절 - 대기자가 남으면 나만 빠진다`() {
         val c = create(listOf(minsu, jiyeon))
         events.clear()
 
@@ -329,7 +341,7 @@ class GroupChallengeCommandServiceTest {
     }
 
     @Test
-    fun `거절 - CONTINUE 에서 내 거절이 마지막 응답이고 서명 2명 이상이면 남은 서명자로 시작한다`() {
+    fun `거절 - 내 거절이 마지막 응답이고 서명 2명 이상이면 남은 서명자로 시작한다`() {
         val c = create(listOf(minsu, jiyeon))
         service().accept(minsu, c.id!!, "독서", SIG)
 
@@ -341,7 +353,7 @@ class GroupChallengeCommandServiceTest {
     }
 
     @Test
-    fun `거절 - CONTINUE 에서 신청자 빼고 전원 거절하면 파기된다`() {
+    fun `거절 - 신청자 빼고 전원 거절하면 파기된다`() {
         val c = create(listOf(minsu, jiyeon))
         service().reject(minsu, c.id!!)
 
@@ -393,14 +405,7 @@ class GroupChallengeCommandServiceTest {
     }
 
     @Test
-    fun `지금 시작 - CANCEL_ALL 이거나 서명 2명 미만이면 시작할 수 없다`() {
-        val cancelAll = create(listOf(minsu, jiyeon), rule = "CANCEL_ALL")
-        service().accept(minsu, cancelAll.id!!, "독서", SIG)
-        assertEquals(
-            ResponseCode.ONE_BUTTON_DIALOG_ERROR to ChallengeCommandService.MSG_CANNOT_START_NOW,
-            code { service().startNow(me, cancelAll.id!!) },
-        )
-
+    fun `지금 시작 - 서명 2명 미만이면 시작할 수 없다`() {
         val alone = create(listOf(minsu, jiyeon))
         assertEquals(
             ResponseCode.ONE_BUTTON_DIALOG_ERROR to ChallengeCommandService.MSG_CANNOT_START_NOW,
@@ -433,7 +438,6 @@ class GroupChallengeCommandServiceTest {
         val received = service().listReceived(jiyeon).single()
         assertEquals(me, received.challenger.userId)
         assertEquals(3, received.participantCount, "나 포함 · 거절자 제외")
-        assertEquals(RejectRule.CONTINUE, received.rejectRule)
         assertEquals(listOf(minsu to ParticipantResponse.SIGNED), received.members.map { it.person.userId to it.response })
 
         assertTrue(service().listReceived(minsu).isEmpty(), "서명하면 받은 도전장에서 빠진다")
@@ -467,7 +471,7 @@ class GroupChallengeCommandServiceTest {
 
     @Test
     fun `시작 대기 - 1대1 보낸 도전장도 수락 전까지 보이고 수락되면 빠진다 (G20)`() {
-        val c = service().create(me, listOf(minsu), "운동", "치킨", TODAY, SIG, null)
+        val c = service().create(me, listOf(minsu), "운동", "TEXT", "치킨", null, TODAY, SIG)
 
         val waiting = service().listWaiting(me).single()
         assertEquals(c.id, waiting.challengeId)

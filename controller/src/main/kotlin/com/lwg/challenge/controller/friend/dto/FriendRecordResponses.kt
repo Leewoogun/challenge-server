@@ -3,7 +3,9 @@ package com.lwg.challenge.controller.friend.dto
 import com.fasterxml.jackson.annotation.JsonFormat
 import com.lwg.challenge.controller.common.BaseResponse
 import com.lwg.challenge.controller.common.WIRE_DATE
+import com.lwg.challenge.controller.challenge.dto.BetSchemaDoc
 import com.lwg.challenge.controller.common.WIRE_DATETIME
+import com.lwg.challenge.domain.challenge.BetType
 import com.lwg.challenge.domain.challenge.ChallengeStatus
 import com.lwg.challenge.domain.challenge.Outcome
 import com.lwg.challenge.domain.challenge.ParticipantResponse
@@ -78,8 +80,12 @@ data class FriendOngoingDto(
     val myMission: String?,
     @field:Schema(nullable = true, description = "PENDING 이고 내가 보낸 쪽이면 null")
     val friendMission: String?,
-    @field:Schema(example = "커피 사기")
-    val bet: String,
+    @field:Schema(example = "TEXT", description = BetSchemaDoc.TYPE)
+    val betType: BetType,
+    @field:Schema(example = "커피 사기", nullable = true, description = BetSchemaDoc.CONTENT)
+    val betContent: String?,
+    @field:Schema(nullable = true, description = BetSchemaDoc.POINT)
+    val betPoint: Long?,
     @field:Schema(example = "2", description = "나 포함, 거절자 제외 인원. 1:1 = 2 (group-challenge)")
     val participantCount: Int,
 )
@@ -121,8 +127,12 @@ data class FriendChallengeDto(
     val myMission: String,
     @field:Schema(example = "책 30페이지")
     val friendMission: String,
-    @field:Schema(example = "커피 사기")
-    val bet: String,
+    @field:Schema(example = "TEXT", description = BetSchemaDoc.TYPE)
+    val betType: BetType,
+    @field:Schema(example = "커피 사기", nullable = true, description = BetSchemaDoc.CONTENT)
+    val betContent: String?,
+    @field:Schema(nullable = true, description = BetSchemaDoc.POINT)
+    val betPoint: Long?,
     /** `WIN` / `LOSE` / `DRAW` / `BOTH_LOSE` — `BOTH_LOSE` 는 `LOSE` 로 접히지 않는다. */
     @field:Schema(example = "WIN", description = "그 친구와의 **쌍 결과**(G6) — 그룹 판이면 내 그룹 결과와 다를 수 있다")
     val myResult: Outcome,

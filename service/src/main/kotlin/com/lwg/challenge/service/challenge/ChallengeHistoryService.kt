@@ -1,5 +1,6 @@
 package com.lwg.challenge.service.challenge
 
+import com.lwg.challenge.domain.challenge.Bet
 import com.lwg.challenge.domain.challenge.Challenge
 import com.lwg.challenge.domain.challenge.ChallengeRepository
 import com.lwg.challenge.domain.challenge.ParticipantResponse
@@ -140,7 +141,9 @@ class ChallengeHistoryService(
                         mission = it.mission.orEmpty(),
                     )
                 },
-                bet = c.betContent,
+                bet = c.bet,
+                // 서버가 확정한 내 지급액 그대로(계약 §0.3). COMPLETED 라 POINT 면 non-null, TEXT 면 null.
+                myPayout = me.payout,
                 // COMPLETED 만 조회하므로 판정이 끝나 있다 — null 이면 데이터가 깨진 것이다.
                 // 🔴 판정 배치가 저장한 내 outcome 을 그대로 낸다 — 규칙을 여기서 다시 쓰지 않는다.
                 myResult = me.outcome
@@ -277,7 +280,10 @@ data class ChallengeHistoryView(
     val myMission: String,
     /** 서명한 나머지 전원, 신청자 → 초대 순. 1:1 = 1개 (group-challenge 계약 §11). */
     val others: List<HistoryOtherView>,
-    val bet: String,
+    /** 내기 (point-bet 계약 §0.2). 컨트롤러가 3필드로 펼친다. */
+    val bet: Bet,
+    /** 내가 정산으로 받은 포인트 (계약 §0.4). `COMPLETED` 만 조회하므로 POINT 면 non-null(0 포함), TEXT 면 null. */
+    val myPayout: Long?,
     /**
      * 내 시점 결과 — `WIN` / `LOSE` / `DRAW` / `BOTH_LOSE`.
      *

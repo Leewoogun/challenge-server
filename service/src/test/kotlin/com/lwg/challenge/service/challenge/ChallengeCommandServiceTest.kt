@@ -1,5 +1,6 @@
 package com.lwg.challenge.service.challenge
 
+import com.lwg.challenge.domain.challenge.Bet
 import com.lwg.challenge.domain.challenge.opponentId
 import com.lwg.challenge.domain.challenge.result
 import com.lwg.challenge.domain.challenge.opponentMission
@@ -30,6 +31,8 @@ import com.lwg.challenge.domain.verification.Verification
 import com.lwg.challenge.domain.verification.VerificationRepository
 import com.lwg.challenge.domain.verification.VerificationStatus
 import com.lwg.challenge.service.notification.ChallengeNotificationEvent
+import com.lwg.challenge.service.point.FakePointRepository
+import com.lwg.challenge.service.point.PointService
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -91,6 +94,7 @@ class ChallengeCommandServiceTest {
      * 이 하며 이 테스트는 트랜잭션 없이 돈다. 즉 **"롤백 시 미발송"을 이 파일이 증명하지는 않는다.**
      */
     private val events = RecordingEventPublisher()
+    private val points = FakePointRepository()
 
     private fun service(clock: Clock = this.clock) = ChallengeCommandService(
         challengeRepository = challenges,
@@ -100,6 +104,7 @@ class ChallengeCommandServiceTest {
         contractRepository = contracts,
         clock = clock,
         eventPublisher = events,
+        pointService = PointService(points),
     )
 
     private fun seedUsersAndFriendship() {
@@ -153,7 +158,7 @@ class ChallengeCommandServiceTest {
         val created = service().createSigned(me, friend, "  운동 1시간  ", "\t커피 사기\n", TODAY)
 
         assertEquals("운동 1시간", created.challengerMission)
-        assertEquals("커피 사기", created.betContent)
+        assertEquals(Bet.Text("커피 사기"), created.bet)
     }
 
     // ─── create: 검증 실패 ───────────────────────────────────────
@@ -944,7 +949,7 @@ class ChallengeCommandServiceTest {
     private fun ChallengeCommandService.createSigned(
         me: Long, opponentId: Long, myMission: String, betContent: String, challengeDate: String,
         signature: String = VALID_SIGNATURE,
-    ) = create(me, listOf(opponentId), myMission, betContent, challengeDate, signature, rejectRule = null)
+    ) = create(me, listOf(opponentId), myMission, "TEXT", betContent, null, challengeDate, signature)
 
     private fun ChallengeCommandService.acceptSigned(
         me: Long, challengeId: Long, myMission: String, signature: String = VALID_SIGNATURE,
@@ -1074,6 +1079,7 @@ internal class FakeChallengeRepository : ChallengeRepository {
     }
 
     /** 탈퇴 전용 — 이 테스트가 다루는 경로가 아니다 (`WithdrawalServiceTest` 소관). */
+    override fun findPendingSentByForUpdate(userId: Long): List<Challenge> = emptyList()
     override fun deletePendingSentBy(userId: Long): Int = 0
 }
 

@@ -1,9 +1,10 @@
 package com.lwg.challenge.controller.challenge.dto
 
 import com.fasterxml.jackson.annotation.JsonFormat
+import com.fasterxml.jackson.databind.annotation.JsonDeserialize
 import com.lwg.challenge.controller.common.BaseResponse
+import com.lwg.challenge.domain.challenge.BetType
 import com.lwg.challenge.domain.challenge.ParticipantResponse
-import com.lwg.challenge.domain.challenge.RejectRule
 import com.lwg.challenge.domain.challenge.ChallengeStatus
 import com.lwg.challenge.domain.challenge.Outcome
 import io.swagger.v3.oas.annotations.media.Schema
@@ -24,7 +25,8 @@ import java.time.LocalDateTime
  * - `LocalDateTime` → `@JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss")` (ADR-0010). **`T` 도 `Z` 도 오프셋도 밀리초도 없다.**
  *   모바일은 이 패턴 전용 커스텀 파서를 쓰며 `T` 구분자가 오면 **실패한다**(실패하는 것 자체가 테스트로 고정돼 있다).
  *   즉 서버가 표기를 흘리면 조용히 통과하지 않는다.
- * - `opponent.profileImageUrl` 외의 필드는 절대 null / 누락으로 내보내지 않는다.
+ * - `opponent.profileImageUrl` 과 내기 3필드의 `betContent`/`betPoint`(point-bet §0.4 — 종류에 따라 한쪽이 null) 외의
+ *   필드는 절대 null / 누락으로 내보내지 않는다.
  *   모바일 DTO 가 전 필드에 기본값을 두는 방어적 패턴이라 누락이 빈 카드로 조용히 삼켜진다.
  */
 
@@ -45,9 +47,37 @@ data class CreateChallengeBody(
     @field:Schema(example = "오늘 운동 1시간 하기", description = "챌린저 본인의 미션. trim 후 1~100자")
     val myMission: String?,
 
-    @field:Size(max = 100, message = "내기 내용은 1자 이상 100자 이하로 입력해주세요")
-    @field:Schema(example = "커피 사기", description = "내기 내용. trim 후 1~100자")
+    /**
+     * 내기 3필드(point-bet 계약 §2). 🔴 세 필드 모두 **키 누락과 명시적 null 이 같다** — 앱은 `encodeDefaults=true` 라
+     * 안 쓰는 쪽을 `null` 로 키째 보낸다. 검증(종류 → 조합 → 길이 → 금액)은 전부 service 가 계약의 순서대로 한다.
+     *
+     * 🔴 `betContent` 에 `@Size` 를 두지 않는다 — 바인딩 시점 검증은 service 의 검사 순서보다 먼저 걸려,
+     * `betType` 이 없거나 조합이 틀린 요청에 길이 문구가 나간다. 길이 검사는 service 의 `MSG_BET_LENGTH`.
+     */
+    @field:Schema(
+        example = "POINT",
+        allowableValues = ["TEXT", "POINT"],
+        description = "내기 종류(필수). 없거나 두 값 밖이면 700 '내기 종류를 선택해주세요'",
+    )
+    val betType: String?,
+
+    @field:Schema(
+        example = "커피 사기",
+        nullable = true,
+        description = "TEXT 면 필수(trim 후 1~100자). POINT 면 null 이어야 한다 — 빈 문자열 \"\" 도 조합 불일치(700)",
+    )
     val betContent: String?,
+
+    @field:Schema(
+        example = "10000",
+        nullable = true,
+        description = "POINT 면 필수, 1 이상 정수(1인당 건 포인트). TEXT 면 null 이어야 한다. " +
+            "잔액 < betPoint 면 700 '포인트가 부족해요'. 정수 JSON number(Long 범위)만 — 1.5·10000.0·\"10000\"·true·범위 밖은 " +
+            "본문 형식 검사에서 700 '걸 포인트는 정수로 입력해주세요'(P19, 다른 모든 검사보다 먼저)",
+    )
+    // 🔴 P19 — 필드 전용 엄격 deserializer. 전역 Jackson 설정은 건드리지 않는다. 이유는 [StrictBetPointDeserializer].
+    @JsonDeserialize(using = StrictBetPointDeserializer::class)
+    val betPoint: Long?,
 
     /**
      * 마감 날짜 — KST `yyyy-MM-dd` **문자열** (challenge-deadline-date 계약 §1). 그 날짜가 끝나는 순간이 마감이다.
@@ -82,13 +112,8 @@ data class CreateChallengeBody(
     @field:Schema(example = "{\"v\":1,\"g\":1000,\"s\":[[123,456,130,460]]}", description = "서명 벡터 스트로크 JSON 문자열")
     val signature: String?,
 
-    @field:Schema(
-        example = "CANCEL_ALL",
-        nullable = true,
-        allowableValues = ["CANCEL_ALL", "CONTINUE"],
-        description = "누가 거절하면 (G3). 생략·null = CANCEL_ALL. 초대 1명이면 무엇을 보내도 CANCEL_ALL 로 저장된다",
-    )
-    val rejectRule: String?,
+    // 🔴 `rejectRule` 은 G29 로 삭제됐다 — 거절은 항상 "남은 사람끼리" 다. 옛 앱이 보내도 알 수 없는 키라 무시된다
+    //    (Spring Boot 기본 FAIL_ON_UNKNOWN_PROPERTIES=false, 테스트로 고정).
 )
 
 @Schema(description = "챌린지 신청 응답")
@@ -126,8 +151,12 @@ data class ReceivedChallengesData(
 data class ReceivedChallengeItem(
     @field:Schema(example = "7")
     val challengeId: Long,
-    @field:Schema(example = "커피 사기")
-    val betContent: String,
+    @field:Schema(example = "TEXT", description = BetSchemaDoc.TYPE)
+    val betType: BetType,
+    @field:Schema(example = "커피 사기", nullable = true, description = BetSchemaDoc.CONTENT)
+    val betContent: String?,
+    @field:Schema(nullable = true, description = BetSchemaDoc.POINT)
+    val betPoint: Long?,
     @field:Schema(example = "2026-07-28")
     @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = WIRE_DATE)
     val challengeDate: LocalDate,
@@ -141,8 +170,6 @@ data class ReceivedChallengeItem(
     val opponent: ReceivedChallengeOpponentDto,
     @field:Schema(example = "3", description = "나 포함, 거절자 제외 인원. 1:1 = 2")
     val participantCount: Int,
-    @field:Schema(example = "CANCEL_ALL", description = "CANCEL_ALL 이면 앱이 거절 확인 다이얼로그를 띄운다(design §5.1)")
-    val rejectRule: RejectRule,
     @field:Schema(description = "신청자·나·거절자를 뺀 다른 초대자. 1:1 = []")
     val members: List<MemberDto>,
 )
@@ -179,14 +206,16 @@ data class WaitingChallengeItem(
     val challengeId: Long,
     @field:Schema(example = "true", description = "내가 신청자인가")
     val sentByMe: Boolean,
-    @field:Schema(example = "CONTINUE")
-    val rejectRule: RejectRule,
     @field:Schema(example = "true", description = "서버 판정 — 상세의 canStartNow 와 같은 값. 앱이 조건을 다시 세우지 않는다")
     val canStartNow: Boolean,
     @field:Schema(example = "운동 1시간")
     val myMission: String,
-    @field:Schema(example = "치킨 사기")
-    val bet: String,
+    @field:Schema(example = "TEXT", description = BetSchemaDoc.TYPE)
+    val betType: BetType,
+    @field:Schema(example = "치킨 사기", nullable = true, description = BetSchemaDoc.CONTENT)
+    val betContent: String?,
+    @field:Schema(nullable = true, description = BetSchemaDoc.POINT)
+    val betPoint: Long?,
     @field:Schema(example = "2026-11-21 00:00:00", description = "KST 기준")
     @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = WIRE_DATETIME)
     val deadline: LocalDateTime,

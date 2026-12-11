@@ -22,36 +22,31 @@ object ChallengeResponses {
     /**
      * 응답 하나가 반영된 뒤의 상태.
      *
+     * 거절 규칙은 항상 "남은 사람끼리 진행(최소 2명)" 이다 (G29 — 규칙 선택지 `rejectRule` 폐기).
+     *
      * ```
-     * CANCEL_ALL + 누가 거절        → REJECTED (파기)
      * WAITING 0명 + SIGNED ≥ 2      → IN_PROGRESS (마지막 응답이 수락이든 거절이든)
-     * WAITING 0명 + SIGNED < 2      → REJECTED (CONTINUE 에서 신청자 빼고 전원 거절)
+     * WAITING 0명 + SIGNED < 2      → REJECTED (신청자 빼고 전원 거절 — 파기는 이때뿐)
      * 그 외                         → PENDING
      * ```
      *
-     * 🔑 **2명(1:1)에서는 현행과 같다** — 수락 = 시작, 거절 = `REJECTED`. 규칙이 무엇이든 그렇다(그래서 2명은
-     * `CANCEL_ALL` 로 저장한다). 남은 사람이 2명 미만이 되는 `CONTINUE` 의 경우는 `WAITING` 이 남아 있는 한
-     * 도달하지 않는다 — 신청자(항상 서명) + 대기 1명 이상이면 아직 2명이 될 수 있다.
+     * 🔑 **2명(1:1)에서는 현행과 같다** — 수락 = 시작, 거절 = `REJECTED`. 3명 이상에서 누가 거절해도 `WAITING` 이
+     * 남아 있는 한 파기하지 않는다 — 신청자(항상 서명) + 대기 1명 이상이면 아직 2명이 될 수 있다.
      */
     fun settle(challenge: Challenge): ChallengeStatus {
-        val participants = challenge.participants
-        if (challenge.rejectRule == RejectRule.CANCEL_ALL && participants.any { it.rejected }) {
-            return ChallengeStatus.REJECTED
-        }
-        if (participants.any { it.response == ParticipantResponse.WAITING }) return ChallengeStatus.PENDING
+        if (challenge.participants.any { it.response == ParticipantResponse.WAITING }) return ChallengeStatus.PENDING
         return if (challenge.signed.size >= MIN_SIGNED_TO_START) ChallengeStatus.IN_PROGRESS else ChallengeStatus.REJECTED
     }
 
     /**
-     * "지금 시작" 을 [viewerId] 가 지금 누를 수 있는가 (G9 + G23①).
+     * "지금 시작" 을 [viewerId] 가 지금 누를 수 있는가 (G9 + G23①, G29 로 규칙 항목 삭제).
      *
-     * 신청자 ∧ `CONTINUE` ∧ `PENDING` ∧ 마감 전 ∧ 서명 ≥ 2 ∧ 대기 ≥ 1. 대기가 0이면 이미 [settle] 이 시작했다.
+     * 신청자 ∧ `PENDING` ∧ 마감 전 ∧ 서명 ≥ 2 ∧ 대기 ≥ 1. 대기가 0이면 이미 [settle] 이 시작했다.
      *
      * @param now KST. 마감 경계는 수락·거절과 같은 [KstDeadlineCalculator.isExpired] — `deadline` 정각은 아직 유효.
      */
     fun canStartNow(challenge: Challenge, viewerId: Long, now: LocalDateTime): Boolean =
         challenge.challengerId == viewerId &&
-            challenge.rejectRule == RejectRule.CONTINUE &&
             challenge.status == ChallengeStatus.PENDING &&
             !KstDeadlineCalculator.isExpired(challenge.deadline, now) &&
             challenge.signed.size >= MIN_SIGNED_TO_START &&

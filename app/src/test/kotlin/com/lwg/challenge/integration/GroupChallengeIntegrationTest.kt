@@ -34,7 +34,7 @@ import org.testcontainers.DockerClientFactory
 import org.testcontainers.containers.PostgreSQLContainer
 
 /**
- * 그룹 챌린지 왕복 — 실제 Postgres + Flyway V1~V16 + JPQL (group-challenge T-B5).
+ * 그룹 챌린지 왕복 — 실제 Postgres + Flyway V1~V18 + JPQL (group-challenge T-B5, G29 거절 규칙 고정).
  *
  * 🔴 서비스 단위 테스트는 fake 저장소라 **JPQL 술어**(서명한 당사자·기권 제외·응답 대기)를 증명하지 못한다. 여기서
  * HTTP 로 생성 → 부분 응답 → 지금 시작/자동 시작 → 기권 → 판정까지 밟고, 목록마다 *"누구에게 보이는가"* 를 본다.
@@ -116,8 +116,8 @@ class GroupChallengeIntegrationTest {
     // ─── 1. 남은 사람끼리 — 부분 수락 → 지금 시작 → 기권 → 판정 ───────
 
     @Test
-    fun `CONTINUE 왕복 - 부분 수락 후 지금 시작하면 대기자는 빠지고 목록마다 보이는 사람이 갈린다`() {
-        val id = create(listOf(minsu, jiyeon, hyunwoo, soyoung), "CONTINUE")
+    fun `남은 사람끼리 왕복 - 부분 수락 후 지금 시작하면 대기자는 빠지고 목록마다 보이는 사람이 갈린다`() {
+        val id = create(listOf(minsu, jiyeon, hyunwoo, soyoung), null)
 
         // 받은 도전장: 초대받은 4명 각자에게.
         listOf(minsu, jiyeon, hyunwoo, soyoung).forEach { assertEquals(listOf(id), receivedIds(it), "user=$it") }
@@ -204,27 +204,81 @@ class GroupChallengeIntegrationTest {
         assertTrue(getJson(me, "/api/v1/friends/$hyunwoo/challenges").path("challenges").isEmpty)
     }
 
-    // ─── 2. 한 명이라도 거절하면 파기 ──────────────────────────────
+    // ─── 2. G29 — 거절 규칙 고정(항상 남은 사람끼리) ─────────────────
 
+    /**
+     * 🔴 G29 — 옛 앱이 `"rejectRule":"CANCEL_ALL"` 을 보내도 200 이고 **무시**된다(알 수 없는 키). 3명 판에서 한 명이
+     * 거절해도 파기되지 않고, 대기자가 남아 있으면 PENDING, 남은 대기자가 서명하면 서명자 2명으로 시작한다.
+     */
     @Test
-    fun `CANCEL_ALL 왕복 - 한 명의 거절로 파기되고 계약서는 건드리지 않는다`() {
+    fun `G29 - 옛 앱이 CANCEL_ALL 을 보내도 무시되고 3명 판의 거절은 파기하지 않는다`() {
         val id = create(listOf(minsu, jiyeon), "CANCEL_ALL")
-        accept(minsu, id)
+        val created = detail(me)
+        assertFalse(created.has("rejectRule"), "응답에 rejectRule 키가 없다")
+        assertEquals(
+            "거절하거나 시작 전까지 응답하지 않은 사람은 빠지고, 남은 사람끼리 맹세를 지킨다.",
+            created.path("ruleSentence").asText(),
+            "CANCEL_ALL 을 보냈어도 본문 규칙은 남은 사람끼리다",
+        )
+        val before = created.path("contract").path("content").asText()
+
+        // 지연 거절 — 민수가 아직 대기 중이라 파기가 아니라 PENDING.
+        assertEquals("PENDING", reject(jiyeon, id).path("status").asText())
+        assertEquals(listOf(id), waitingIds(me), "파기되지 않았으니 신청자의 시작 대기에 남는다")
+        assertEquals(listOf(id), receivedIds(minsu), "남은 대기자에겐 여전히 받은 도전장")
+        assertEquals(0, count("SELECT COUNT(*) FROM verifications WHERE challenge_id = ?", id))
+        // 진행 중인 판의 거절은 계약서를 남은 사람으로 다시 렌더한다(파기된 판만 마지막 모습 그대로) — 규칙 문장은 유지.
+        val after = detail(me).path("contract").path("content").asText()
+        assertTrue(before.contains("지연") && !after.contains("지연"), after)
+        assertTrue(after.contains("거절하거나 시작 전까지 응답하지 않은 사람은 빠지고, 남은 사람끼리 맹세를 지킨다.\n서명한 맹세는 무를 수 없다."), after)
+
+        // 민수 서명 — 대기 0 · 서명 2 → 자동 시작.
+        assertEquals("IN_PROGRESS", accept(minsu, id).path("status").asText())
+        assertEquals(2, count("SELECT COUNT(*) FROM verifications WHERE challenge_id = ?", id))
+        assertEquals(listOf(minsu), activeCard(me, id).path("others").map { it.path("userId").asLong() })
+    }
+
+    /** 2명 판의 거절은 현행대로 파기(REJECTED)다 — 남는 서명자가 1명뿐이다. */
+    @Test
+    fun `G29 - 1대1 거절은 REJECTED 이고 계약서는 건드리지 않는다`() {
+        val id = create(listOf(minsu), null)
         val before = detail(me).path("contract").path("content").asText()
 
-        assertEquals("REJECTED", reject(jiyeon, id).path("status").asText())
+        assertEquals("REJECTED", reject(minsu, id).path("status").asText())
 
         assertTrue(waitingIds(me).isEmpty())
-        assertTrue(waitingIds(minsu).isEmpty())
         assertEquals(before, detail(me).path("contract").path("content").asText(), "파기된 맹세는 마지막 모습 그대로다")
         assertEquals(0, count("SELECT COUNT(*) FROM verifications WHERE challenge_id = ?", id))
+    }
+
+    /** 3명 판에서 서명자가 신청자 혼자 남으면(대기 0 ∧ 서명 < 2) 파기다 — G29 의 유일한 파기 조건. */
+    @Test
+    fun `G29 - 3명 판에서 둘 다 거절하면 서명 1명이라 REJECTED 다`() {
+        val id = create(listOf(minsu, jiyeon), null)
+        assertEquals("PENDING", reject(minsu, id).path("status").asText())
+        assertEquals("REJECTED", reject(jiyeon, id).path("status").asText())
+        assertTrue(waitingIds(me).isEmpty())
+    }
+
+    /** V18 — `challenges.reject_rule` 컬럼과 CHECK 제약이 지워졌다(엔티티도 매핑하지 않는다). */
+    @Test
+    fun `V18 적용 후 reject_rule 컬럼과 제약이 없다`() {
+        assertEquals(
+            0,
+            count("SELECT COUNT(*) FROM information_schema.columns WHERE table_name = 'challenges' AND column_name = ?", "reject_rule"),
+        )
+        assertEquals(
+            0,
+            count("SELECT COUNT(*) FROM pg_constraint WHERE conname = ?", "ck_challenges_reject_rule"),
+        )
+        assertEquals(1, count("SELECT COUNT(*) FROM flyway_schema_history WHERE version = ? AND success", "18"))
     }
 
     // ─── 3. 자동 시작 — 마지막 응답이 거절이어도 ─────────────────────
 
     @Test
-    fun `CONTINUE 에서 마지막 응답이 거절이면 남은 서명자로 자동 시작한다`() {
-        val id = create(listOf(minsu, jiyeon), "CONTINUE")
+    fun `마지막 응답이 거절이어도 서명자 2명이 남으면 자동 시작한다`() {
+        val id = create(listOf(minsu, jiyeon), null)
         accept(minsu, id)
 
         assertEquals("IN_PROGRESS", reject(jiyeon, id).path("status").asText())
@@ -273,7 +327,7 @@ class GroupChallengeIntegrationTest {
         val ruleField = rule?.let { ""","rejectRule":"$it"""" }.orEmpty()
         val data = body(
             post("/api/v1/challenges").contentType(MediaType.APPLICATION_JSON).content(
-                """{"opponentIds":${invitees.joinToString(",", "[", "]")},"myMission":"운동","betContent":"치킨",""" +
+                """{"opponentIds":${invitees.joinToString(",", "[", "]")},"myMission":"운동","betType":"TEXT","betContent":"치킨",""" +
                     """"challengeDate":"${KstTime.today()}","signature":$SIGNATURE_FIELD$ruleField}""",
             ),
             me,

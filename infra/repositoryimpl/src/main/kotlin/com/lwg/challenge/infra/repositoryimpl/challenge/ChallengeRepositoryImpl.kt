@@ -19,7 +19,7 @@ import java.time.LocalDateTime
  *
  * 도메인 [Challenge] 는 `challenges` 행 + 참가자 N행이다(group-challenge).
  * - 읽기: 챌린지를 뽑은 뒤 참가자를 **한 번에** 적재해 붙인다(목록 N건에 쿼리 +1).
- * - 쓰기: [syncParticipants] 가 참가자 행의 **모든 컬럼**(미션·서명·거절·결과·기권)을 쓴다 — 참가자를 쓰는
+ * - 쓰기: [syncParticipants] 가 참가자 행의 **모든 컬럼**(미션·서명·거절·결과·기권·지급액)을 쓴다 — 참가자를 쓰는
  *   저장소는 여기 하나다.
  */
 @Component
@@ -97,6 +97,13 @@ class ChallengeRepositoryImpl(
         jpa.deleteById(id)
     }
 
+    /**
+     * 회원탈퇴 전용 — 술어는 [deletePendingSentBy] 의 `findPendingIdsSentBy` 와 같다(잠근 집합 = 지울 집합).
+     * 참가자는 챌린지 잠금을 쥔 뒤 한 번에 적재한다.
+     */
+    override fun findPendingSentByForUpdate(userId: Long): List<Challenge> =
+        toDomain(jpa.findPendingSentByForUpdate(userId))
+
     /** 계약서 → 참가자 → 챌린지. 순서와 근거는 `ChallengeRepository.deletePendingSentBy` KDoc. */
     override fun deletePendingSentBy(userId: Long): Int {
         val ids = jpa.findPendingIdsSentBy(userId)
@@ -122,6 +129,7 @@ class ChallengeRepositoryImpl(
                     rejected = p.rejected
                     outcome = p.outcome?.name
                     forfeited = p.forfeited
+                    payout = p.payout
                 }
         }
         return participantJpa.saveAll(rows)

@@ -6,6 +6,7 @@ import com.lwg.challenge.domain.user.User
 import com.lwg.challenge.domain.user.UserRepository
 import com.lwg.challenge.domain.user.UserStatus
 import com.lwg.challenge.core.config.TestLoginEnabledCondition
+import com.lwg.challenge.service.point.PointService
 import org.springframework.context.annotation.Conditional
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
@@ -40,6 +41,8 @@ import org.springframework.transaction.annotation.Transactional
 class TestLoginService(
     private val userRepository: UserRepository,
     private val authService: AuthService,
+    /** 신규 가입 지급 (point-bet P1) — 카카오 가입과 같은 경로여야 테스트 로그인이 실제 가입을 보증한다. */
+    private val pointService: PointService,
 ) {
 
     /**
@@ -62,7 +65,7 @@ class TestLoginService(
 
         val (user: User, isNewUser: Boolean) = if (existing == null) {
             val now = KstTime.now()
-            userRepository.save(
+            val inserted = userRepository.save(
                 User(
                     id = null,
                     kakaoId = kakaoId,
@@ -75,7 +78,10 @@ class TestLoginService(
                     createdAt = now,
                     updatedAt = now,
                 ),
-            ) to true
+            )
+            // 🔴 가입 지급(P1) — 카카오 가입(AuthService.loginWithKakao)과 같은 지점.
+            pointService.grantSignup(inserted.id ?: error("저장된 test user 의 id 가 null 일 수 없습니다"), now)
+            inserted to true
         } else {
             // 멱등 — 이미 있으면 그대로 쓴다. 닉네임을 덮어쓰지 않는 이유: 손 테스트 중 DB 에서
             // 이름을 바꿔 구분하는 경우가 있는데 로그인할 때마다 되돌리면 그 작업이 무의미해진다.

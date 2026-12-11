@@ -356,6 +356,28 @@ interface ChallengeJpaRepository : JpaRepository<ChallengeEntity, Long> {
     fun findPendingIdsSentBy(@Param("userId") userId: Long): List<Long>
 
     /**
+     * [findPendingIdsSentBy] 의 **잠금 엔티티판** (point-bet, 회원탈퇴 환불). id 오름차순 + `PESSIMISTIC_WRITE`.
+     *
+     * 탈퇴 트랜잭션의 첫 문장으로 불러 보낸 `PENDING` 을 잠그고, 서명자 전원을 환불한 뒤 [findPendingIdsSentBy] 로
+     * 같은 집합을 지운다. 🔴 **WHERE 절이 [findPendingIdsSentBy] 와 같아야 한다** — 갈리면 환불한 집합과 지운 집합이
+     * 달라져 포인트가 지워진 챌린지에 묶이거나 이중 환불된다. 한쪽을 고치면 다른 쪽도 고쳐라.
+     *
+     * id 오름차순은 잠금 순서(챌린지 행 → 사용자 행) 를 모든 다인 경로에서 같게 두기 위해서다.
+     */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query(
+        """
+        SELECT c
+          FROM ChallengeEntity c
+         WHERE c.id IN (SELECT p.challengeId FROM ChallengeParticipantEntity p
+                         WHERE p.userId = :userId AND p.role = 'CHALLENGER')
+           AND c.status = 'PENDING'
+         ORDER BY c.id ASC
+        """,
+    )
+    fun findPendingSentByForUpdate(@Param("userId") userId: Long): List<ChallengeEntity>
+
+    /**
      * ⚠️ 벌크 DELETE 라 영속 컨텍스트를 거치지 않는다 (`FriendshipJpaRepository.deleteAllByUserId`
      * 와 같은 주의). 탈퇴 경로는 삭제 후 challenges 를 다시 읽지 않는다.
      */

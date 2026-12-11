@@ -8,6 +8,7 @@ import com.lwg.challenge.domain.common.exception.DialogException
 import com.lwg.challenge.domain.common.exception.UnauthorizedException
 import com.lwg.challenge.domain.user.User
 import com.lwg.challenge.domain.user.UserStatus
+import com.lwg.challenge.service.user.MeView
 import com.lwg.challenge.service.user.UserService
 import com.lwg.challenge.service.user.WithdrawalService
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -68,9 +69,9 @@ class UserControllerTest {
     }
 
     @Test
-    fun `getMe - 정상 응답 4 필드`() {
+    fun `getMe - 정상 응답 5 필드 (points 포함)`() {
         Mockito.`when`(userService.getMe(meId)).thenReturn(
-            User(
+            MeView(user = User(
                 id = meId,
                 kakaoId = 4883170475L,
                 nickname = "이우건",
@@ -81,7 +82,7 @@ class UserControllerTest {
                 status = UserStatus.ACTIVE,
                 createdAt = LocalDateTime.now(),
                 updatedAt = LocalDateTime.now(),
-            ),
+            ), points = 987_654L),
         )
 
         mockMvc.perform(get("/api/v1/users/me"))
@@ -92,6 +93,8 @@ class UserControllerTest {
             .andExpect(jsonPath("$.data.kakaoId").value(4883170475L))
             .andExpect(jsonPath("$.data.nickname").value("이우건"))
             .andExpect(jsonPath("$.data.profileImageUrl").value("http://img1.kakaocdn.net/u/42.jpg"))
+            // point-bet §1 — 잔액은 JSON number.
+            .andExpect(jsonPath("$.data.points").value(987_654))
     }
 
     @Test

@@ -2,6 +2,8 @@ package com.lwg.challenge.service.challenge
 
 import com.lwg.challenge.core.challenge.ChallengeSchedule
 import com.lwg.challenge.core.challenge.KstDeadlineCalculator
+import com.lwg.challenge.domain.challenge.Bet
+import com.lwg.challenge.domain.challenge.BetType
 import com.lwg.challenge.domain.challenge.Challenge
 import com.lwg.challenge.domain.challenge.ChallengeRepository
 import com.lwg.challenge.domain.challenge.ChallengeStatus
@@ -9,7 +11,6 @@ import com.lwg.challenge.domain.challenge.ChallengeResponses
 import com.lwg.challenge.domain.challenge.Participant
 import com.lwg.challenge.domain.challenge.ParticipantResponse
 import com.lwg.challenge.domain.challenge.ParticipantRole
-import com.lwg.challenge.domain.challenge.RejectRule
 import com.lwg.challenge.domain.common.exception.OneButtonDialogException
 import com.lwg.challenge.domain.contract.Contract
 import com.lwg.challenge.domain.contract.ContractRepository
@@ -26,6 +27,7 @@ import com.lwg.challenge.domain.verification.Verification
 import com.lwg.challenge.domain.verification.VerificationRepository
 import com.lwg.challenge.domain.verification.VerificationStatus
 import com.lwg.challenge.service.notification.ChallengeNotificationEvent
+import com.lwg.challenge.service.point.PointService
 import org.springframework.context.ApplicationEventPublisher
 import org.springframework.dao.DataIntegrityViolationException
 import org.springframework.stereotype.Service
@@ -72,6 +74,11 @@ class ChallengeCommandService(
      * 기능 실패다 (계약 §0.3). `NotificationDispatcher` 가 `AFTER_COMMIT` 으로 받는다.
      */
     private val eventPublisher: ApplicationEventPublisher,
+    /**
+     * 판돈 차감·환불 (point-bet). 🔴 이 서비스의 트랜잭션 안에서만 부른다(`MANDATORY`) — 상태 전이와 포인트 이동이
+     * 같은 트랜잭션이어야 한다(계약 백엔드측 주의사항).
+     */
+    private val pointService: PointService,
 ) {
 
     // ─── 1. 신청 ─────────────────────────────────────────────────
@@ -85,28 +92,49 @@ class ChallengeCommandService(
      * 🔴 **중복 검사가 없다** — 같은 친구(들)·같은 마감일로 여러 판을 걸 수 있다(결정 G12).
      *
      * @param opponentIds 초대 순서 그대로 참가자 순서가 된다(계약 §0.4).
-     * @param rejectRule 원문(`CANCEL_ALL`/`CONTINUE`). null = 기본(`CANCEL_ALL`). **초대 1명이면 무엇이 와도
-     *   `CANCEL_ALL` 로 저장한다** — 두 규칙의 결과가 같고(`ChallengeResponses.settle`) 계약서에 문장도 없다.
      * @param challengeDate 마감 날짜 원문(`yyyy-MM-dd`). 파싱도 여기서 한다 — [parseSelectableDate].
+     * @param betType 내기 종류 원문(`TEXT`/`POINT`, point-bet 계약 §2). 잘못된 값도 계약 문구(700)로 거부하려고
+     *   원문으로 받는다. [betContent]·[betPoint] 는 키 누락과 명시적 null 이 같다.
+     *
+     * ## 🔴 검사 순서 = 계약 §2 에러 표 순서
+     * 초대 목록 → 내기 종류 → 내기 조합 → 미션 길이 → TEXT 내기 길이 → POINT 금액 → 서명 → 날짜 →
+     * 사용자·친구 → **잔액(마지막)**. 잔액이 마지막인 이유: 입력·권한 문제로 거부될 요청이 사용자 행을 잠그지 않게.
+     * 잔액 검사와 차감은 한 문장이고(조건부 UPDATE), 실패하면 트랜잭션 롤백으로 챌린지·참가자 행이 사라지며
+     * 알림은 `AFTER_COMMIT` 이라 나가지 않는다.
      */
     @Transactional
     fun create(
         me: Long,
         opponentIds: List<Long>,
         myMission: String,
-        betContent: String,
+        betType: String?,
+        betContent: String?,
+        betPoint: Long?,
         challengeDate: String,
         signature: String,
-        rejectRule: String?,
     ): Challenge {
         if (opponentIds.isEmpty()) throw SnackbarException(MSG_OPPONENTS_EMPTY)
         if (opponentIds.size > MAX_INVITEES) throw SnackbarException(MSG_TOO_MANY_OPPONENTS)
         if (opponentIds.toSet().size != opponentIds.size) throw SnackbarException(MSG_DUPLICATE_OPPONENT)
         if (me in opponentIds) throw SnackbarException(MSG_SELF_CHALLENGE)
-        val rule = parseRejectRule(rejectRule)
+
+        val type = BetType.entries.firstOrNull { it.name == betType } ?: throw SnackbarException(MSG_BET_TYPE_INVALID)
+        // POINT 에서 빈 문자열 betContent 도 "있음" 이다 — null 로 보지 않는다(계약 §2).
+        val mismatched = when (type) {
+            BetType.TEXT -> betPoint != null
+            BetType.POINT -> betContent != null
+        }
+        if (mismatched) throw SnackbarException(MSG_BET_MISMATCH)
 
         val mission = requireLength(myMission, MSG_MISSION_LENGTH)
-        val bet = requireLength(betContent, MSG_BET_LENGTH)
+        val bet: Bet = when (type) {
+            // null 도 기존과 같은 길이 문구다.
+            BetType.TEXT -> Bet.Text(requireLength(betContent.orEmpty(), MSG_BET_LENGTH))
+            BetType.POINT -> {
+                if (betPoint == null || betPoint < 1) throw SnackbarException(MSG_BET_POINT_INVALID)
+                Bet.Point(betPoint)
+            }
+        }
         // 서명 검증은 DB 를 치기 전에 — 입력 문제로 거부될 요청에 쿼리 비용을 쓰지 않는다.
         SignatureValidator.validate(signature)
 
@@ -139,20 +167,25 @@ class ChallengeCommandService(
                     forfeited = false,
                 ),
             ) + opponentIds.map { Participant.invited(it) },
-            betContent = bet,
+            bet = bet,
             challengeDate = schedule.challengeDate,
             deadline = schedule.deadline,
             status = ChallengeStatus.PENDING,
-            rejectRule = if (opponentIds.size == 1) RejectRule.CANCEL_ALL else rule,
             createdAt = now,
             completedAt = null,
         )
 
         val created = challengeRepository.saveAndFlush(toInsert)
+        val challengeId = created.requiredId()
+
+        // 🔴 잔액 검사 = 차감(한 문장). 모든 입력·권한 검사 뒤 마지막이다(계약 §2). 원장이 challengeId 를 가리키므로
+        //    INSERT 로 id 를 얻은 직후다. 부족하면 던지고 → 롤백으로 챌린지·참가자 행이 사라진다.
+        if (bet is Bet.Point && !pointService.lockStake(challengeId, bet, me, now)) {
+            throw SnackbarException(MSG_POINT_INSUFFICIENT)
+        }
 
         // 🔴 계약서를 같은 트랜잭션에서 만든다 — isFinalized=false.
         // 챌린지는 있는데 계약서가 없는 상태가 생기면 초대받은 사람이 맹세 화면에서 볼 게 없다.
-        val challengeId = created.requiredId()
         contractRepository.save(
             Contract(
                 id = null,
@@ -187,11 +220,10 @@ class ChallengeCommandService(
                 challengeId = c.requiredId(),
                 challenger = personOf(challenger, users),
                 challengerMission = checkNotNull(challenger.mission) { "신청자 미션은 신청 시점에 채워진다 (challengeId=${c.id})" },
-                betContent = c.betContent,
+                bet = c.bet,
                 challengeDate = c.challengeDate,
                 deadline = c.deadline,
                 createdAt = c.createdAt,
-                rejectRule = c.rejectRule,
                 participantCount = c.participants.count { !it.rejected },
                 // 신청자·나·거절자를 뺀 다른 초대자 (계약 §9).
                 members = c.participants
@@ -214,10 +246,9 @@ class ChallengeCommandService(
             WaitingChallengeView(
                 challengeId = c.requiredId(),
                 sentByMe = c.challengerId == me,
-                rejectRule = c.rejectRule,
                 canStartNow = ChallengeResponses.canStartNow(c, me, now),
                 myMission = checkNotNull(c.participantOf(me)?.mission) { "서명한 참가자의 미션은 채워져 있다 (challengeId=${c.id})" },
-                bet = c.betContent,
+                bet = c.bet,
                 deadline = c.deadline,
                 members = c.orderedFor(me).drop(1).map {
                     MemberView(person = personOf(it, users), isChallenger = it.role == ParticipantRole.CHALLENGER, response = it.response)
@@ -243,6 +274,12 @@ class ChallengeCommandService(
         SignatureValidator.validate(signature)
 
         val signedAt = nowKst()
+        // 🔴 차감이 서명 기록보다 먼저다 — 부족하면 서명 미기록·잔액 불변으로 끝난다(계약 §4, 705).
+        //    챌린지 행은 loadForResponse 가 이미 잠갔다 → 사용자 행(조건부 UPDATE) 순서(계획 D5).
+        val bet = challenge.bet
+        if (bet is Bet.Point && !pointService.lockStake(challengeId, bet, me, signedAt)) {
+            throw OneButtonDialogException(MSG_POINT_INSUFFICIENT)
+        }
         val signedChallenge = challenge.updateParticipant(me) {
             it.copy(mission = mission, signatureData = signature, signedAt = signedAt)
         }
@@ -261,8 +298,8 @@ class ChallengeCommandService(
     // ─── 4. 거절 ─────────────────────────────────────────────────
 
     /**
-     * 받은 도전장을 거절한다 — row 는 보존한다. `CANCEL_ALL` 이면 챌린지가 `REJECTED`(파기), `CONTINUE` 면
-     * 나만 빠지고, 내가 마지막 응답이면 남은 서명자로 시작하거나(2명 이상) 파기된다(계약 §0.5).
+     * 받은 도전장을 거절한다 — row 는 보존한다. 나만 빠지고, 내가 마지막 응답이면 남은 서명자로 시작하거나
+     * (2명 이상) 파기된다(계약 §0.5, G29 — 거절 규칙 고정). 1:1 거절은 곧 파기다.
      */
     @Transactional
     fun reject(me: Long, challengeId: Long): Challenge {
@@ -272,8 +309,9 @@ class ChallengeCommandService(
         val group = when {
             !settled.isGroup() -> null
             settled.status == ChallengeStatus.IN_PROGRESS -> GroupNotice.ResponseStarted(settled.signed.size)
-            settled.status == ChallengeStatus.REJECTED && settled.rejectRule == RejectRule.CANCEL_ALL -> GroupNotice.RejectedCanceled
-            // CONTINUE 에서 나만 빠졌거나, 마지막 거절로 서명 2명 미만이 되어 파기 — 둘 다 "도망쳤다" 그대로다.
+            // 나만 빠졌거나, 마지막 거절로 서명 2명 미만이 되어 파기 — 둘 다 "도망쳤다" 그대로다.
+            // G29 — `GroupNotice.RejectedCanceled`(규칙 파기 문구)는 만들지 않는다. 문구 정의(NotificationMessages)는
+            // 그룹 알림 문구 사용자 확인 대기라 손대지 않고 도달 불가 분기로 남긴다.
             else -> null
         }
         notifyOthers(settled, actor = me, type = NotificationType.CHALLENGE_REJECTED, group = group)
@@ -339,6 +377,8 @@ class ChallengeCommandService(
         if (challenge.status != ChallengeStatus.PENDING) {
             throw OneButtonDialogException(MSG_ALREADY_HANDLED)
         }
+        // 🔴 서명자 전원 환불(point-bet 계약 §5) — 삭제와 같은 트랜잭션. 원장은 챌린지 행이 지워져도 남는다(FK 없음).
+        pointService.refundSigned(listOf(challenge), nowKst())
         // 🔴 contract 를 **먼저** 지운다. `contracts_challenge_id_fkey` 에 ON DELETE 절이 없어
         // 순서를 지키지 않으면 FK 위반 → HTTP 500 이다 (soul-oath api-contract §0.4).
         // CASCADE 를 쓰지 않는 이유: "무를 수 없는 약속" 이 컨셉인데 CASCADE 는 다른 이유로
@@ -391,7 +431,12 @@ class ChallengeCommandService(
 
         // 🔴 파기(REJECTED)면 계약서를 건드리지 않는다 — 1:1 거절이 계약서를 그대로 보존하던 동작이다. 파기된 맹세는
         //    마지막으로 서명된 모습 그대로 남는다(다시 렌더하면 남은 1명짜리 본문이 생긴다).
-        if (status == ChallengeStatus.REJECTED) return saved
+        // 🔴 파기로 끝나는 유일한 분기라 파기(대기 0명 ∧ 서명 < 2, G29)의 환불이 이 한 줄이다
+        //    (point-bet 계약 §5). 수락·지금 시작은 이 분기에 닿지 않는다(수락은 서명이 늘 뿐이고, 지금 시작은 시작을 check 한다).
+        if (status == ChallengeStatus.REJECTED) {
+            pointService.refundSigned(listOf(saved), nowKst())
+            return saved
+        }
 
         val contract = contractRepository.findByChallengeId(challengeId)
             ?: throw OneButtonDialogException(MSG_CONTRACT_MISSING)
@@ -431,21 +476,16 @@ class ChallengeCommandService(
         parties = c.participants.filter { !it.rejected }.map {
             ContractContent.Party(nickname = users[it.userId]?.nickname ?: UNKNOWN_NICKNAME, mission = it.mission)
         },
-        betContent = c.betContent,
+        bet = c.bet,
         challengeDate = c.challengeDate,
         oathDate = c.createdAt.toLocalDate(),
-        rule = ContractContent.ruleOf(c),
+        ruleSentence = ContractContent.ruleSentenceOf(c),
     )
 
     /** G11 — 행동한 사람과 거절·제외된 사람을 뺀 나머지 전원. */
     private fun notifyOthers(c: Challenge, actor: Long, type: NotificationType, group: GroupNotice?) {
         c.participants.filter { it.userId != actor && !it.rejected }
             .forEach { publishNotification(it.userId, actor, type, c.requiredId(), group) }
-    }
-
-    private fun parseRejectRule(raw: String?): RejectRule {
-        if (raw == null) return RejectRule.CANCEL_ALL
-        return RejectRule.entries.firstOrNull { it.name == raw } ?: throw SnackbarException(MSG_REJECT_RULE_INVALID)
     }
 
     private fun usersOf(challenges: List<Challenge>): Map<Long, User> {
@@ -578,10 +618,16 @@ class ChallengeCommandService(
         const val MSG_OPPONENTS_EMPTY = "함께할 친구를 골라주세요"
         const val MSG_TOO_MANY_OPPONENTS = "최대 4명까지 함께할 수 있어요"
         const val MSG_DUPLICATE_OPPONENT = "같은 친구를 두 번 고를 수 없어요"
-        const val MSG_REJECT_RULE_INVALID = "거절 규칙을 다시 선택해주세요"
         const val MSG_NOT_MINE = "내 챌린지가 아니에요"
         const val MSG_NOT_CHALLENGER = "신청자만 시작할 수 있어요"
         const val MSG_CANNOT_START_NOW = "지금 시작할 수 없는 챌린지예요"
+
+        // ── point-bet 계약 §2·§4 신규 ──
+        const val MSG_BET_TYPE_INVALID = "내기 종류를 선택해주세요"
+        const val MSG_BET_MISMATCH = "내기 내용을 다시 확인해주세요"
+        const val MSG_BET_POINT_INVALID = "걸 포인트를 1 이상 입력해주세요"
+        /** 생성(700)·수락(705) 공통 문구 (계약 §1). */
+        const val MSG_POINT_INSUFFICIENT = "포인트가 부족해요"
         private const val UNKNOWN_NICKNAME = "(알 수 없음)"
     }
 }
@@ -605,11 +651,11 @@ data class ReceivedChallengeView(
     val challengeId: Long,
     val challenger: PersonView,
     val challengerMission: String,
-    val betContent: String,
+    /** 내기 (point-bet 계약 §0.2). 컨트롤러가 3필드로 펼친다. */
+    val bet: Bet,
     val challengeDate: LocalDate,
     val deadline: LocalDateTime,
     val createdAt: LocalDateTime,
-    val rejectRule: RejectRule,
     /** 나 포함, 거절자 제외. */
     val participantCount: Int,
     /** 신청자·나·거절자를 뺀 다른 초대자. 1:1 = 빈 목록. */
@@ -620,10 +666,10 @@ data class ReceivedChallengeView(
 data class WaitingChallengeView(
     val challengeId: Long,
     val sentByMe: Boolean,
-    val rejectRule: RejectRule,
     val canStartNow: Boolean,
     val myMission: String,
-    val bet: String,
+    /** 내기 (point-bet 계약 §0.2). 컨트롤러가 3필드로 펼친다. */
+    val bet: Bet,
     val deadline: LocalDateTime,
     /** 나를 뺀 전원(거절자 포함), 신청자 → 초대 순. */
     val members: List<MemberView>,

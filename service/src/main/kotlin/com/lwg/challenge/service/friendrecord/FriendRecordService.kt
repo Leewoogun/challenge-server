@@ -1,5 +1,6 @@
 package com.lwg.challenge.service.friendrecord
 
+import com.lwg.challenge.domain.challenge.Bet
 import com.lwg.challenge.domain.challenge.Challenge
 import com.lwg.challenge.domain.challenge.ChallengeStatus
 import com.lwg.challenge.domain.challenge.Outcome
@@ -151,7 +152,7 @@ class FriendRecordService(
             // 미션은 서명 때 채워진다 — 아직 서명 전이면 null 이고 그게 계약값이다(빈 문자열로 바꾸지 않는다).
             myMission = participantOf(me)?.mission,
             friendMission = participantOf(friendId)?.mission,
-            bet = betContent,
+            bet = bet,
             participantCount = participants.count { !it.rejected },
         )
     }
@@ -164,7 +165,7 @@ class FriendRecordService(
             // COMPLETED 는 둘 다 서명을 거쳤다 — 미션이 비면 데이터 이상이고, 보관함과 같이 빈 문자열로 둔다.
             myMission = participantOf(me)?.mission.orEmpty(),
             friendMission = participantOf(friendId)?.mission.orEmpty(),
-            bet = betContent,
+            bet = bet,
             // 🔴 쌍 결과(G6) — 스코어와 같은 함수다. 그룹 결과를 그리면 스코어 합과 목록이 어긋난다(design §6.2).
             myResult = PairOutcome.of(this, me, friendId, verifiedUserIds).first,
             participantCount = signed.size,
@@ -210,7 +211,8 @@ data class FriendOngoingView(
     val deadline: LocalDateTime,
     val myMission: String?,
     val friendMission: String?,
-    val bet: String,
+    /** 내기 (point-bet 계약 §0.2·§8). 지급액은 내리지 않는다. */
+    val bet: Bet,
     /** 나 포함, 거절자 제외 인원 (group-challenge 계약 §12). 1:1 = 2. */
     val participantCount: Int,
 )
@@ -233,7 +235,8 @@ data class FriendChallengeView(
     val challengeDate: LocalDate,
     val myMission: String,
     val friendMission: String,
-    val bet: String,
+    /** 내기 (point-bet 계약 §0.2·§8). 지급액은 내리지 않는다. */
+    val bet: Bet,
     /** 그 친구와의 **쌍 결과** (G6). */
     val myResult: Outcome,
     /** 그 판의 서명한 당사자 수. 3 이상이면 카드에 `{n}명 챌린지` 라벨 (design §6.2). */

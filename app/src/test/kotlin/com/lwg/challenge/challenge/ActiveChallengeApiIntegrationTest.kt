@@ -291,7 +291,7 @@ class ActiveChallengeApiIntegrationTest {
             .andExpect(jsonPath("$.data.activeChallenges[0].others[0].mission").value("책 30페이지 읽기"))
             .andExpect(jsonPath("$.data.activeChallenges[0].me.verificationStatus").value("PENDING"))
             .andExpect(jsonPath("$.data.activeChallenges[0].others[0].verificationStatus").value("VERIFIED"))
-            .andExpect(jsonPath("$.data.activeChallenges[0].bet").value("커피 사기"))
+            .andExpect(jsonPath("$.data.activeChallenges[0].betContent").value("커피 사기"))
             .andExpect(jsonPath("$.data.activeChallenges[0].deadline").value("2026-05-30 00:00:00"))
             .andExpect(jsonPath("$.data.activeChallenges[1].challengeId").value(cB.id!!))
             .andExpect(jsonPath("$.data.activeChallenges[1].me.mission").value("물 2L 마시기"))
@@ -299,7 +299,7 @@ class ActiveChallengeApiIntegrationTest {
             .andExpect(jsonPath("$.data.activeChallenges[1].others[0].mission").value("스트레칭 20분"))
             .andExpect(jsonPath("$.data.activeChallenges[1].me.verificationStatus").value("PENDING"))
             .andExpect(jsonPath("$.data.activeChallenges[1].others[0].verificationStatus").value("PENDING"))
-            .andExpect(jsonPath("$.data.activeChallenges[1].bet").value("저녁 사기"))
+            .andExpect(jsonPath("$.data.activeChallenges[1].betContent").value("저녁 사기"))
             .andExpect(jsonPath("$.data.activeChallenges[1].deadline").value("2026-06-05 00:00:00"))
     }
 

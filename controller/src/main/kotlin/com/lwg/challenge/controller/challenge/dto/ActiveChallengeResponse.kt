@@ -2,6 +2,7 @@ package com.lwg.challenge.controller.challenge.dto
 
 import com.fasterxml.jackson.annotation.JsonFormat
 import com.lwg.challenge.controller.common.BaseResponse
+import com.lwg.challenge.domain.challenge.BetType
 import com.lwg.challenge.domain.challenge.ChallengeStatus
 import com.lwg.challenge.domain.challenge.Outcome
 import com.lwg.challenge.domain.verification.VerificationStatus
@@ -55,8 +56,14 @@ data class ActiveChallengeDto(
     @field:Schema(example = "2026-05-26 00:00:00", description = "KST 기준 yyyy-MM-dd HH:mm:ss")
     @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = WIRE_DATETIME)
     val deadline: LocalDateTime,
-    @field:Schema(example = "커피 사기")
-    val bet: String,
+    @field:Schema(example = "TEXT", description = BetSchemaDoc.TYPE)
+    val betType: BetType,
+    @field:Schema(example = "커피 사기", nullable = true, description = BetSchemaDoc.CONTENT)
+    val betContent: String?,
+    @field:Schema(nullable = true, description = BetSchemaDoc.POINT)
+    val betPoint: Long?,
+    @field:Schema(nullable = true, description = BetSchemaDoc.MY_PAYOUT)
+    val myPayout: Long?,
     val me: ActiveChallengeMeDto,
     @field:Schema(description = "서명한 나머지 전원, 신청자 → 초대 순. 1:1 도 같은 모양(원소 1개) — group-challenge 계약 §10")
     val others: List<ActiveChallengeOtherDto>,

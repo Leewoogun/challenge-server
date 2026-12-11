@@ -1,6 +1,7 @@
 package com.lwg.challenge.controller.challenge
 
 import com.lwg.challenge.controller.common.exception.GlobalExceptionHandler
+import com.lwg.challenge.domain.challenge.Bet
 import com.lwg.challenge.domain.challenge.Outcome
 import com.lwg.challenge.domain.common.ResponseCode
 import com.lwg.challenge.service.challenge.ChallengeCommandService
@@ -91,7 +92,8 @@ class ChallengeHistoryControllerTest {
         challengeDate = challengeDate,
         myMission = "오늘 운동 1시간 하기",
         others = listOf(HistoryOtherView(nickname = opponentNickname, mission = "책 30페이지 읽기")),
-        bet = "커피 사기",
+        bet = Bet.Text("커피 사기"),
+        myPayout = null,
         myResult = myResult,
     )
 
@@ -134,7 +136,10 @@ class ChallengeHistoryControllerTest {
             .andExpect(jsonPath("$.data.histories[0].others[0].nickname").value("민수"))
             .andExpect(jsonPath("$.data.histories[0].myMission").value("오늘 운동 1시간 하기"))
             .andExpect(jsonPath("$.data.histories[0].others[0].mission").value("책 30페이지 읽기"))
-            .andExpect(jsonPath("$.data.histories[0].bet").value("커피 사기"))
+            .andExpect(jsonPath("$.data.histories[0].betType").value("TEXT"))
+            .andExpect(jsonPath("$.data.histories[0].betContent").value("커피 사기"))
+            .andExpect(jsonPath("$.data.histories[0].betPoint").value(null as Any?))
+            .andExpect(jsonPath("$.data.histories[0].myPayout").value(null as Any?))
             .andExpect(jsonPath("$.data.histories[0].myResult").value("WIN"))
             // 탈퇴자도 닉네임이 non-null 이다 — 익명화된 값이 그대로 나간다 (mypage T-B2).
             .andExpect(jsonPath("$.data.histories[1].others[0].nickname").value("탈퇴한 사용자"))

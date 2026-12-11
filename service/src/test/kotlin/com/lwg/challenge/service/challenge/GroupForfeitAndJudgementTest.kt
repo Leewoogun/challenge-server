@@ -1,18 +1,20 @@
 package com.lwg.challenge.service.challenge
 
 import com.lwg.challenge.core.time.KstTime
+import com.lwg.challenge.domain.challenge.Bet
 import com.lwg.challenge.domain.challenge.Challenge
 import com.lwg.challenge.domain.challenge.ChallengeStatus
 import com.lwg.challenge.domain.challenge.Outcome
 import com.lwg.challenge.domain.challenge.Participant
 import com.lwg.challenge.domain.challenge.ParticipantRole
-import com.lwg.challenge.domain.challenge.RejectRule
 import com.lwg.challenge.domain.common.exception.OneButtonDialogException
 import com.lwg.challenge.domain.common.exception.SnackbarException
 import com.lwg.challenge.domain.notification.NotificationType
 import com.lwg.challenge.domain.verification.Verification
 import com.lwg.challenge.domain.verification.VerificationStatus
 import com.lwg.challenge.service.notification.ChallengeNotificationEvent
+import com.lwg.challenge.service.point.FakePointRepository
+import com.lwg.challenge.service.point.PointService
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
@@ -43,7 +45,8 @@ class GroupForfeitAndJudgementTest {
     }
 
     private val clock = Clock.fixed(Instant.parse("2026-08-24T05:00:00Z"), KstTime.ZONE)
-    private val judgement = ChallengeJudgementService(challenges, verifications, userRecords, clock)
+    private val points = FakePointRepository()
+    private val judgement = ChallengeJudgementService(challenges, verifications, userRecords, clock, PointService(points))
     private val forfeit = ChallengeForfeitService(challenges, verifications, judgement, events)
 
     private val id = 7L
@@ -64,11 +67,10 @@ class GroupForfeitAndJudgementTest {
                 participants = listOf(signed(a, ParticipantRole.CHALLENGER), signed(b), signed(c)) +
                     extraSigned.map { signed(it) } +
                     Participant.invited(rejected).copy(rejected = true),
-                betContent = "치킨",
+                bet = Bet.Text("치킨"),
                 challengeDate = LocalDate.of(2026, 8, 24),
                 deadline = LocalDateTime.of(2026, 8, 25, 0, 0),
                 status = ChallengeStatus.IN_PROGRESS,
-                rejectRule = RejectRule.CONTINUE,
                 createdAt = LocalDateTime.of(2026, 8, 24, 9, 0),
                 completedAt = null,
             ),

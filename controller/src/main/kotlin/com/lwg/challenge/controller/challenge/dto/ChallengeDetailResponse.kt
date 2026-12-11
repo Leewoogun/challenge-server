@@ -3,10 +3,10 @@ package com.lwg.challenge.controller.challenge.dto
 import com.fasterxml.jackson.annotation.JsonFormat
 import com.lwg.challenge.controller.common.BaseResponse
 import com.lwg.challenge.controller.common.WIRE_DATETIME
+import com.lwg.challenge.domain.challenge.BetType
 import com.lwg.challenge.domain.challenge.ChallengeStatus
 import com.lwg.challenge.domain.challenge.Outcome
 import com.lwg.challenge.domain.challenge.ParticipantResponse
-import com.lwg.challenge.domain.challenge.RejectRule
 import io.swagger.v3.oas.annotations.media.Schema
 import java.time.LocalDateTime
 
@@ -42,10 +42,19 @@ data class ChallengeDetailData(
     @field:Schema(example = "2026-08-04 00:00:00", description = "KST 기준")
     @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = WIRE_DATETIME)
     val deadline: LocalDateTime,
-    @field:Schema(example = "커피 사기")
-    val betContent: String,
-    @field:Schema(example = "CANCEL_ALL", description = "누가 거절하면 (G3). 2명은 항상 CANCEL_ALL")
-    val rejectRule: RejectRule,
+    @field:Schema(example = "POINT", description = BetSchemaDoc.TYPE)
+    val betType: BetType,
+    @field:Schema(nullable = true, description = BetSchemaDoc.CONTENT)
+    val betContent: String?,
+    @field:Schema(example = "10000", nullable = true, description = BetSchemaDoc.POINT)
+    val betPoint: Long?,
+    @field:Schema(
+        example = "30000",
+        nullable = true,
+        description = "현재 판돈 = SIGNED 수 × betPoint (JSON number). 그룹 대기 중엔 서명할수록 커진다. TEXT 면 null. " +
+            "서버 확정값 — 앱이 참가자 수로 곱하지 않는다",
+    )
+    val pot: Long?,
     @field:Schema(
         nullable = true,
         example = "거절하거나 시작 전까지 응답하지 않은 사람은 빠지고, 남은 사람끼리 맹세를 지킨다.",
@@ -54,8 +63,15 @@ data class ChallengeDetailData(
     )
     val ruleSentence: String?,
     @field:Schema(
+        nullable = true,
+        example = "판돈은 이기거나 비긴 사람이 나눠 갖고, 그런 사람이 없으면 사라진다. 기권하면 건 포인트를 돌려받지 못한다.",
+        description = "계약서 본문에 실린 정산 문장(point-bet P15) — 본문(contract.content)과 같은 출처의 같은 문자열. " +
+            "betType == POINT ⟺ non-null (TEXT 면 null). 계약서 없는 옛 행이면 null(ruleSentence 와 같은 규칙)",
+    )
+    val settlementSentence: String?,
+    @field:Schema(
         example = "false",
-        description = "\"지금 시작\" 가능 여부 — 서버 판정(신청자 ∧ CONTINUE ∧ PENDING ∧ 마감 전 ∧ 서명 2명+ ∧ 대기 1명+). " +
+        description = "\"지금 시작\" 가능 여부 — 서버 판정(신청자 ∧ PENDING ∧ 마감 전 ∧ 서명 2명+ ∧ 대기 1명+). " +
             "앱은 조건을 다시 세우지 않는다",
     )
     val canStartNow: Boolean,
@@ -96,6 +112,14 @@ data class ParticipantDto(
     val outcome: Outcome?,
     @field:Schema(nullable = true, description = "인증 행이 있는 참가자(시작된 챌린지의 서명자)만")
     val verification: PartyVerificationDto?,
+    @field:Schema(
+        example = "15000",
+        nullable = true,
+        description = "정산 후 이 참가자가 받은 포인트(JSON number). TEXT · 정산 전 · response != SIGNED 면 null. " +
+            "정산된 판의 SIGNED 참가자는 전원 non-null(받은 게 없으면 0, 전원 소멸 판도 0). " +
+            "진행 중 그룹의 기권자도 종료 전까지 null. 서버 확정값 — 앱이 분배를 계산하지 않는다",
+    )
+    val payout: Long?,
 )
 
 @Schema(description = "영혼의 맹세 계약서 — 본문과 완결 여부. 서명은 참가자에 있다")

@@ -160,6 +160,12 @@ class ChallengeParticipantsMigrationTest {
         flyway(url, target = "15").migrate()
         connect(url).use { c -> assertFalse(columnExists(c, "challenge_participants", "rejected")) }
 
+        // V16 까지만 — reject_rule 은 V18(G29)에서 지워지므로 V16 의 기본값은 V16 시점에 본다.
+        flyway(url, target = "16").migrate()
+        connect(url).use { c ->
+            assertEquals(10, count(c, "SELECT COUNT(*) FROM challenges WHERE reject_rule = 'CANCEL_ALL'"))
+        }
+
         flyway(url, target = null).migrate()
 
         connect(url).use { c ->
@@ -169,7 +175,34 @@ class ChallengeParticipantsMigrationTest {
                 count(c, "SELECT COUNT(*) FROM challenge_participants WHERE rejected AND challenge_id = 9 AND user_id = 1 AND role = 'OPPONENT'"),
             )
             assertEquals(0, count(c, "SELECT COUNT(*) FROM challenge_participants WHERE rejected AND signed_at IS NOT NULL"))
-            assertEquals(10, count(c, "SELECT COUNT(*) FROM challenges WHERE reject_rule = 'CANCEL_ALL'"))
+            // V18 (G29) — 거절 규칙 고정. 백필은 남고 규칙 컬럼만 사라진다.
+            assertFalse(columnExists(c, "challenges", "reject_rule"))
+        }
+    }
+
+    /**
+     * V18 (G29 거절 규칙 고정) — `reject_rule` 컬럼과 `ck_challenges_reject_rule` 제약이 지워지고 기존 행은 그대로다.
+     * V16 은 머지된 파일이라 수정하지 않고 새 버전으로 지운다.
+     */
+    @Test
+    fun `V18 은 reject_rule 컬럼과 CHECK 를 지우고 기존 챌린지 행을 보존한다`() {
+        val url = freshDatabase("mig_v18")
+        flyway(url, target = "14").migrate()
+        connect(url).use { seedLegacy(it) }
+        flyway(url, target = "17").migrate()
+        connect(url).use { c ->
+            assertTrue(columnExists(c, "challenges", "reject_rule"))
+            assertEquals(1, count(c, "SELECT COUNT(*) FROM pg_constraint WHERE conname = 'ck_challenges_reject_rule'"))
+        }
+
+        flyway(url, target = null).migrate()
+
+        connect(url).use { c ->
+            assertFalse(columnExists(c, "challenges", "reject_rule"))
+            assertEquals(0, count(c, "SELECT COUNT(*) FROM pg_constraint WHERE conname = 'ck_challenges_reject_rule'"))
+            assertEquals(10, count(c, "SELECT COUNT(*) FROM challenges"))
+            assertEquals(20, count(c, "SELECT COUNT(*) FROM challenge_participants"))
+            assertEquals(1, count(c, "SELECT COUNT(*) FROM flyway_schema_history WHERE version = '18' AND success"))
         }
     }
 

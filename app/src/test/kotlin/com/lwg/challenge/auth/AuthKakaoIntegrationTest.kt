@@ -24,6 +24,7 @@ import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.http.MediaType
+import org.springframework.jdbc.core.JdbcTemplate
 import org.springframework.test.context.DynamicPropertyRegistry
 import org.springframework.test.context.DynamicPropertySource
 import org.springframework.test.web.servlet.MockMvc
@@ -65,6 +66,9 @@ class AuthKakaoIntegrationTest {
 
     @Autowired
     lateinit var userRepository: UserJpaRepository
+
+    @Autowired
+    lateinit var jdbcTemplate: JdbcTemplate
 
     companion object {
 
@@ -125,7 +129,8 @@ class AuthKakaoIntegrationTest {
     @AfterEach
     fun resetState() {
         wireMockServer.resetAll()
-        userRepository.deleteAll()
+        // point-bet — 신규 가입이 point_ledger(→ users FK) 를 쓰므로 users 단독 deleteAll 은 FK 에 걸린다.
+        jdbcTemplate.execute("TRUNCATE TABLE users CASCADE")
     }
 
     // ─── Fixtures ────────────────────────────────────────────────
@@ -189,6 +194,15 @@ class AuthKakaoIntegrationTest {
         )
     }
 
+    private fun pointsOf(userId: Long): Long =
+        jdbcTemplate.queryForObject("SELECT points FROM users WHERE id = ?", Long::class.java, userId)!!
+
+    private fun ledgerOf(userId: Long): List<String> = jdbcTemplate.query(
+        "SELECT reason, challenge_id, amount FROM point_ledger WHERE user_id = ? ORDER BY id",
+        { rs, _ -> "${rs.getString("reason")}|${rs.getObject("challenge_id")}|${rs.getLong("amount")}" },
+        userId,
+    )
+
     private fun postLogin(kakaoAccessToken: String): ResultActions =
         mockMvc.perform(
             MockMvcRequestBuilders.post("/api/v1/auth/kakao")
@@ -224,6 +238,13 @@ class AuthKakaoIntegrationTest {
         assertEquals("https://example.com/profile.png", saved.profileImageUrl)
         assertEquals(PhoneHasher.hashPhone("+82 10-1234-5678"), saved.phoneNumber)
         assertTrue(saved.phoneVerified)
+
+        // point-bet P1 — 가입 트랜잭션에서 1,000,000 + 원장 SIGNUP_GRANT 1행 (challenge_id NULL).
+        assertEquals(1_000_000L, pointsOf(saved.id!!))
+        assertEquals(
+            listOf("SIGNUP_GRANT|null|1000000"),
+            ledgerOf(saved.id!!),
+        )
     }
 
     // ─── 2. 기존 사용자 업데이트 ──────────────────────────────
@@ -260,6 +281,9 @@ class AuthKakaoIntegrationTest {
 
         val afterSecond = userRepository.findByKakaoId(1000002L)!!
         assertEquals(firstUserId, afterSecond.id)
+        // point-bet — 재로그인은 지급하지 않는다(신규 가입 분기에서만). 로그인 MERGE 가 points 를 덮지도 않는다.
+        assertEquals(1_000_000L, pointsOf(firstUserId!!))
+        assertEquals(listOf("SIGNUP_GRANT|null|1000000"), ledgerOf(firstUserId))
         assertEquals("변경된닉네임", afterSecond.nickname)
         assertEquals("https://example.com/new.png", afterSecond.profileImageUrl)
     }

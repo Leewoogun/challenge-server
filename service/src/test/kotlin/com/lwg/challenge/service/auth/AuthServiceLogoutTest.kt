@@ -5,6 +5,8 @@ import com.lwg.challenge.domain.auth.KakaoAuthPort
 import com.lwg.challenge.domain.auth.KakaoUserInfo
 import com.lwg.challenge.domain.user.User
 import com.lwg.challenge.domain.user.UserStatus
+import com.lwg.challenge.service.point.FakePointRepository
+import com.lwg.challenge.service.point.PointService
 import com.lwg.challenge.service.user.FakeUserRepository
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
@@ -38,6 +40,7 @@ class AuthServiceLogoutTest {
             refreshTokenExpirationMs = 1_209_600_000L,
         ),
         clock = Clock.fixed(Instant.parse("2026-08-06T00:00:00Z"), ZoneOffset.UTC),
+        pointService = PointService(FakePointRepository()),
     )
 
     private companion object {

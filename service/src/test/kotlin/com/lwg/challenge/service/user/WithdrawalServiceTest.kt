@@ -2,7 +2,10 @@ package com.lwg.challenge.service.user
 
 import com.lwg.challenge.domain.auth.KakaoServerException
 import com.lwg.challenge.domain.auth.KakaoUnlinkPort
+import com.lwg.challenge.domain.challenge.Bet
 import com.lwg.challenge.domain.challenge.Challenge
+import com.lwg.challenge.domain.challenge.Participant
+import com.lwg.challenge.domain.challenge.ParticipantRole
 import com.lwg.challenge.domain.challenge.oneOnOne
 import com.lwg.challenge.domain.challenge.ChallengeRepository
 import com.lwg.challenge.domain.challenge.ChallengeStatus
@@ -18,11 +21,14 @@ import com.lwg.challenge.domain.notification.Notification
 import com.lwg.challenge.domain.notification.NotificationRepository
 import com.lwg.challenge.domain.notification.NotificationType
 import com.lwg.challenge.domain.photo.PhotoStorage
+import com.lwg.challenge.domain.point.PointReason
 import com.lwg.challenge.domain.user.User
 import com.lwg.challenge.domain.user.UserStatus
 import com.lwg.challenge.domain.verification.Verification
 import com.lwg.challenge.domain.verification.VerificationRepository
 import com.lwg.challenge.domain.verification.VerificationStatus
+import com.lwg.challenge.service.point.FakePointRepository
+import com.lwg.challenge.service.point.PointService
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
@@ -65,11 +71,12 @@ class WithdrawalServiceTest {
     private val notifications = RecordingNotificationRepository()
     private val photoStorage = RecordingPhotoStorage()
     private val kakao = RecordingKakaoUnlinkPort()
+    private val points = FakePointRepository()
 
     private val service = WithdrawalService(
         userRepository = users,
         kakaoUnlinkPort = kakao,
-        worker = WithdrawalTransactionalWorker(users, friendships, verifications, challenges, notifications),
+        worker = WithdrawalTransactionalWorker(users, friendships, verifications, challenges, notifications, PointService(points)),
         photoStorage = photoStorage,
         clock = Clock.fixed(Instant.parse("2026-08-26T00:00:00Z"), ZoneOffset.UTC),
     )
@@ -318,6 +325,68 @@ class WithdrawalServiceTest {
     }
 
     /** 수신함은 본인만 읽는 개인 데이터라 "기록 보존" 이 아니라 개인정보 삭제 축이다. */
+    // ─── 1-c. point-bet — 보낸 POINT PENDING 은 환불 후 삭제 (계약 §5, O1) ─────────
+
+    /**
+     * 그룹 보낸 PENDING(나 + 친구 서명, 1명 대기) 을 지우기 전에 **서명자 전원**에게 판돈을 돌려준다.
+     * 환불하지 않으면 친구의 포인트가 사라진 챌린지에 영원히 묶인다. 받은 POINT PENDING 은 무변경.
+     */
+    @Test
+    fun `탈퇴하면 내가 보낸 POINT PENDING 의 서명자 전원이 환불받고 삭제된다 - 받은 PENDING 은 그대로`() {
+        givenActiveUser()
+        val other = 3L
+        listOf(ME, FRIEND, other).forEach { points.setBalance(it, 0) }
+        challenges.put(
+            Challenge(
+                id = 400L,
+                participants = listOf(
+                    signedParticipant(ME, ParticipantRole.CHALLENGER),
+                    signedParticipant(FRIEND, ParticipantRole.OPPONENT),
+                    Participant.invited(other),
+                ),
+                bet = Bet.Point(5_000),
+                challengeDate = CHALLENGE_DATE,
+                deadline = DEADLINE,
+                status = ChallengeStatus.PENDING,
+                createdAt = CREATED_AT,
+                completedAt = null,
+            ),
+        )
+        // 받은 POINT PENDING — 친구가 보냄, 친구만 서명.
+        challenges.put(
+            oneOnOne(
+                id = 401L, challengerId = FRIEND, opponentId = ME, challengerMission = "m", opponentMission = null,
+                betContent = "unused", challengeDate = CHALLENGE_DATE, deadline = DEADLINE, status = ChallengeStatus.PENDING,
+                result = null, createdAt = CREATED_AT, completedAt = null, forfeitedBy = null, bet = Bet.Point(7_000),
+            ),
+        )
+
+        service.withdraw(ME)
+
+        assertEquals(listOf(401L), challenges.all().map { it.id }, "보낸 것만 지워진다")
+        val refunds = points.findLedgerByChallenge(400L)
+        assertEquals(listOf(ME, FRIEND), refunds.map { it.userId }, "서명자 전원, userId 오름차순")
+        assertTrue(refunds.all { it.reason == PointReason.BET_REFUND && it.amount == 5_000L })
+        assertTrue(points.findLedgerByUser(other).isEmpty(), "서명 안 한 사람은 묶인 게 없다")
+        assertTrue(points.findLedgerByChallenge(401L).isEmpty(), "받은 PENDING 은 손대지 않는다 (O2)")
+    }
+
+    @Test
+    fun `탈퇴 - 보낸 TEXT PENDING 은 원장 0`() {
+        givenActiveUser()
+        givenChallenge(id = 300L, challengerId = ME, opponentId = FRIEND, status = ChallengeStatus.PENDING)
+
+        service.withdraw(ME)
+
+        assertTrue(challenges.all().isEmpty())
+        assertTrue(points.calls.isEmpty())
+    }
+
+    private fun signedParticipant(userId: Long, role: ParticipantRole) = Participant(
+        userId = userId, role = role, mission = "m$userId", signatureData = "s", signedAt = CREATED_AT,
+        rejected = false, outcome = null, forfeited = false,
+    )
+
     @Test
     fun `탈퇴하면 내 notifications 가 삭제된다`() {
         givenActiveUser()
@@ -583,6 +652,10 @@ private class RecordingChallengeRepository : ChallengeRepository {
     }
 
     fun all(): List<Challenge> = store.values.toList()
+
+    /** 🔴 [deletePendingSentBy] 와 **같은 술어**(실구현 KDoc) — 환불 집합 = 삭제 집합. id 오름차순. */
+    override fun findPendingSentByForUpdate(userId: Long): List<Challenge> =
+        store.values.filter { it.challengerId == userId && it.status == ChallengeStatus.PENDING }.sortedBy { it.id }
 
     override fun deletePendingSentBy(userId: Long): Int {
         deletedPendingForUsers += userId

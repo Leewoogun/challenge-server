@@ -1,5 +1,7 @@
 package com.lwg.challenge.controller.challenge
 
+import com.lwg.challenge.controller.challenge.dto.wirePoint
+import com.lwg.challenge.controller.challenge.dto.wireContent
 import com.lwg.challenge.controller.challenge.dto.AcceptChallengeBody
 import com.lwg.challenge.controller.challenge.dto.AcceptChallengeResponse
 import com.lwg.challenge.controller.challenge.dto.CancelChallengeData
@@ -88,9 +90,13 @@ class ChallengeCommandController(
                 status = view.status,
                 challengeDate = view.challengeDate,
                 deadline = view.deadline,
-                betContent = view.betContent,
-                rejectRule = view.rejectRule,
+                betType = view.bet.type,
+                betContent = view.bet.wireContent,
+                betPoint = view.bet.wirePoint,
+                // 판돈은 서버 확정값(계약 §0.3) — 서비스가 TEXT 면 null 로 넘긴다.
+                pot = view.pot,
                 ruleSentence = view.ruleSentence,
+                settlementSentence = view.settlementSentence,
                 canStartNow = view.canStartNow,
                 // 순서(나 → 신청자 → 초대 순)는 서비스가 이미 정했다.
                 participants = view.participants.map { p ->
@@ -115,6 +121,8 @@ class ChallengeCommandController(
                                 aiReason = it.aiReason,
                             )
                         },
+                        // null 의미(TEXT · 정산 전 · 미서명)는 서비스가 확정했다(§0.4) — 분기 없이 옮긴다.
+                        payout = p.payout,
                     )
                 },
                 contract = view.contract?.let { ContractDto(content = it.content, isFinalized = it.isFinalized) },
@@ -127,7 +135,9 @@ class ChallengeCommandController(
         summary = "챌린지 신청 (PENDING 생성)",
         description = "친구 1~4명에게 챌린지를 건다(본인 포함 최대 5명). 마감 날짜(challengeDate)는 KST 오늘 ~ 오늘+3개월. " +
             "본인 불가 / 전원 ACCEPTED 친구 / 중복 id 불가. 중복 챌린지 제한은 없다(G12). " +
-            "초대받은 사람의 미션은 null 로 생성되고 각자 수락하며 채운다. rejectRule 은 3명 이상에서만 의미가 있다.",
+            "초대받은 사람의 미션은 null 로 생성되고 각자 수락하며 채운다. 거절 규칙은 고정이다(G29 — 항상 남은 사람끼리). " +
+            "내기는 betType(TEXT|POINT) + betContent/betPoint 중 하나(키 누락 = null). " +
+            "POINT 면 같은 트랜잭션에서 신청자 잔액을 betPoint 만큼 차감한다 — 잔액 부족은 700 '포인트가 부족해요'(챌린지 미생성, 잔액 불변).",
     )
     @SecurityRequirement(name = "bearerAuth")
     fun create(
@@ -142,10 +152,13 @@ class ChallengeCommandController(
                 id?.takeIf { it > 0 } ?: throw SnackbarException(MSG_OPPONENT_REQUIRED)
             },
             myMission = body.myMission.orEmpty(),
-            betContent = body.betContent.orEmpty(),
+            // 🔴 원문 그대로 넘긴다(.orEmpty() 금지) — 키 누락·명시적 null 과 빈 문자열을 service 가 구분한다
+            // (POINT 에 "" 는 조합 불일치 700, 계약 §2).
+            betType = body.betType,
+            betContent = body.betContent,
+            betPoint = body.betPoint,
             challengeDate = body.challengeDate ?: throw SnackbarException(MSG_DEADLINE_REQUIRED),
             signature = body.signature ?: throw SnackbarException(MSG_SIGNATURE_REQUIRED),
-            rejectRule = body.rejectRule,
         )
         return ChallengeCreateResponse(
             data = ChallengeCreateData(
@@ -188,10 +201,11 @@ class ChallengeCommandController(
                     WaitingChallengeItem(
                         challengeId = w.challengeId,
                         sentByMe = w.sentByMe,
-                        rejectRule = w.rejectRule,
                         canStartNow = w.canStartNow,
                         myMission = w.myMission,
-                        bet = w.bet,
+                        betType = w.bet.type,
+                        betContent = w.bet.wireContent,
+                        betPoint = w.bet.wirePoint,
                         deadline = w.deadline,
                         members = w.members.map { it.toDto() },
                     )
@@ -203,7 +217,7 @@ class ChallengeCommandController(
     @PostMapping("/challenges/{id}/start")
     @Operation(
         summary = "지금 시작 (G9) → IN_PROGRESS",
-        description = "신청자만 · 남은 사람끼리(CONTINUE) 규칙 · 서명 2명 이상(신청자 포함) · 응답 대기자가 있을 때만 가능하다 " +
+        description = "신청자만 · PENDING · 마감 전 · 서명 2명 이상(신청자 포함) · 응답 대기자가 있을 때만 가능하다 " +
             "(= 상세의 canStartNow). 응답하지 않은 사람은 거절 처리되고 남은 서명자로 시작한다. 요청 본문 없음. " +
             "🔴 되돌릴 수 없다.",
     )
@@ -225,7 +239,8 @@ class ChallengeCommandController(
         summary = "받은 도전장 수락(= 서명) + 내 미션 입력",
         description = "초대받은 사람 중 아직 응답하지 않은 사람만 + PENDING 만 + 마감 전만 가능. " +
             "내 응답이 마지막이면 그 자리에서 시작한다(status=IN_PROGRESS, 서명자 전원의 인증 PENDING 생성). " +
-            "아직 대기자가 있으면 status=PENDING. 1:1 은 항상 IN_PROGRESS 다.",
+            "아직 대기자가 있으면 status=PENDING. 1:1 은 항상 IN_PROGRESS 다. " +
+            "POINT 판이면 같은 트랜잭션에서 수락자 잔액을 betPoint 만큼 차감한다 — 잔액 부족은 705 '포인트가 부족해요'(서명 미기록, 잔액 불변).",
     )
     @SecurityRequirement(name = "bearerAuth")
     fun accept(
@@ -251,8 +266,8 @@ class ChallengeCommandController(
     @Operation(
         summary = "받은 도전장 거절",
         description = "초대받은 사람 중 아직 응답하지 않은 사람만 + PENDING 만 + 마감 전만 가능. row 는 보존한다. " +
-            "status: REJECTED(파기 — CANCEL_ALL, 또는 남은 서명자가 2명 미만) / PENDING(나만 빠짐) / " +
-            "IN_PROGRESS(CONTINUE 에서 내 거절이 마지막 응답이라 남은 서명자로 시작). 1:1 은 항상 REJECTED 다.",
+            "status: REJECTED(파기 — 대기자 0명이고 남은 서명자가 2명 미만) / PENDING(나만 빠짐) / " +
+            "IN_PROGRESS(내 거절이 마지막 응답이라 남은 서명자 2명 이상으로 시작, G29). 1:1 은 항상 REJECTED 다.",
     )
     @SecurityRequirement(name = "bearerAuth")
     fun reject(
@@ -327,7 +342,9 @@ class ChallengeCommandController(
 
     private fun ReceivedChallengeView.toDto(): ReceivedChallengeItem = ReceivedChallengeItem(
         challengeId = challengeId,
-        betContent = betContent,
+        betType = bet.type,
+        betContent = bet.wireContent,
+        betPoint = bet.wirePoint,
         challengeDate = challengeDate,
         deadline = deadline,
         // 나노초 자릿수가 섞이지 않도록 초 단위 절삭 (api-contract 확정).
@@ -340,7 +357,6 @@ class ChallengeCommandController(
             mission = challengerMission,
         ),
         participantCount = participantCount,
-        rejectRule = rejectRule,
         members = members.map { it.toDto() },
     )
 

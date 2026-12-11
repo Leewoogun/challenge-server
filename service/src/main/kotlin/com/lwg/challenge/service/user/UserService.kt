@@ -1,6 +1,7 @@
 package com.lwg.challenge.service.user
 
 import com.lwg.challenge.domain.common.exception.UnauthorizedException
+import com.lwg.challenge.domain.point.PointRepository
 import com.lwg.challenge.domain.user.User
 import com.lwg.challenge.domain.user.UserRepository
 import com.lwg.challenge.domain.user.UserStatus
@@ -16,6 +17,8 @@ import org.springframework.transaction.annotation.Transactional
 @Service
 class UserService(
     private val userRepository: UserRepository,
+    /** 잔액 조회 (point-bet 계약 §1). 잔액은 `User` 에 매핑하지 않는다 — 계획 D1. */
+    private val pointRepository: PointRepository,
 ) {
 
     private val log = LoggerFactory.getLogger(UserService::class.java)
@@ -32,12 +35,16 @@ class UserService(
      * ⚠️ 이 검사는 **이 엔드포인트에만** 있다. `JwtAuthenticationFilter` 에 status 검사를 넣는
      * 것은 전 엔드포인트에 영향을 주는 별도 협의 사항이라 범위 밖이다 — 탈퇴 직후 최대 1시간
      * (access token 수명) 동안 다른 엔드포인트는 여전히 열려 있다.
+     *
+     * 잔액(`points`, point-bet 계약 §1)은 [PointRepository.balanceOf] 로 따로 읽는다 — `users.points` 를
+     * `User`/엔티티에 매핑하지 않기 때문이다(로그인 MERGE 의 lost update 방지, 계획 D1).
      */
     @Transactional(readOnly = true)
-    fun getMe(me: Long): User {
+    fun getMe(me: Long): MeView {
         val user = userRepository.findById(me) ?: throw UnauthorizedException("user not found")
         if (user.status == UserStatus.DELETED) throw UnauthorizedException("user withdrawn")
-        return user
+        val points = pointRepository.balanceOf(me) ?: throw UnauthorizedException("user not found")
+        return MeView(user = user, points = points)
     }
 
     /**
@@ -72,3 +79,9 @@ class UserService(
         if (updated == 0) throw UnauthorizedException("user not found")
     }
 }
+
+/** 본인 정보 + 현재 잔액 (point-bet 계약 §1). 묶인 포인트는 이미 빠져 있다. */
+data class MeView(
+    val user: User,
+    val points: Long,
+)

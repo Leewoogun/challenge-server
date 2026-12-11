@@ -1,5 +1,6 @@
 package com.lwg.challenge.service.challenge
 
+import com.lwg.challenge.domain.challenge.Bet
 import com.lwg.challenge.domain.challenge.opponentId
 import com.lwg.challenge.domain.challenge.Challenge
 import com.lwg.challenge.domain.challenge.oneOnOne
@@ -388,7 +389,7 @@ class ChallengeHistoryServiceTest {
         assertEquals("상대 미션", view.myMission)
         assertEquals("챌린저 미션", view.others.single().mission)
         assertEquals("민수", view.others.single().nickname)
-        assertEquals("커피 사기", view.bet)
+        assertEquals(Bet.Text("커피 사기"), view.bet)
         assertEquals(Outcome.WIN, view.myResult, "내가 opponent 인데 OPPONENT_WIN 이면 내 승리다")
     }
 
@@ -574,6 +575,7 @@ class ChallengeHistoryServiceTest {
 
         override fun deleteById(id: Long) = error("조회 전용 서비스가 삭제를 시도했다")
 
+        override fun findPendingSentByForUpdate(userId: Long): List<Challenge> = error("조회 전용 서비스가 탈퇴용 잠금 조회를 시도했다")
         override fun deletePendingSentBy(userId: Long): Int = error("조회 전용 서비스가 삭제를 시도했다")
     }
 

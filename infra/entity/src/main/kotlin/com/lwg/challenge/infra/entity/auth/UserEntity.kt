@@ -18,6 +18,8 @@ import java.time.LocalDateTime
  *
  * - kotlin-jpa 플러그인이 no-arg 생성자를 자동 생성.
  * - 필드는 var — JPA 가 필드 단위로 값을 채우거나 갱신.
+ * - 🔴 `points`(V17) 는 **의도적으로 매핑하지 않는다** — 로그인 MERGE 가 다른 트랜잭션의 차감·지급을 옛 값으로
+ *   덮지 않게. 잔액은 `PointRepository`(`PointLedgerJpaRepository` 의 native 조건부 UPDATE) 전용이다.
  */
 @Entity
 @Table(name = "users")

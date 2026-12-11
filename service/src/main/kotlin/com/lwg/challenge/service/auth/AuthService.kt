@@ -14,6 +14,7 @@ import com.lwg.challenge.domain.common.exception.UnauthorizedException
 import com.lwg.challenge.domain.user.User
 import com.lwg.challenge.domain.user.UserRepository
 import com.lwg.challenge.domain.user.UserStatus
+import com.lwg.challenge.service.point.PointService
 import org.slf4j.LoggerFactory
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
@@ -38,6 +39,8 @@ class AuthService(
     private val userRepository: UserRepository,
     private val jwtTokenProvider: JwtTokenProvider,
     private val clock: Clock,
+    /** 신규 가입 지급 (point-bet P1). 가입 트랜잭션 안에서 부른다. */
+    private val pointService: PointService,
 ) {
 
     private val log = LoggerFactory.getLogger(AuthService::class.java)
@@ -73,7 +76,10 @@ class AuthService(
                 createdAt = now,
                 updatedAt = now,
             )
-            userRepository.save(newUser) to true
+            // 🔴 가입 지급(P1) — INSERT(IDENTITY 라 이미 실행됨) 직후 같은 트랜잭션.
+            val inserted = userRepository.save(newUser)
+            pointService.grantSignup(inserted.id ?: error("saved user id is null"), now)
+            inserted to true
         } else {
             val merged = existing.copy(
                 nickname = nickname,

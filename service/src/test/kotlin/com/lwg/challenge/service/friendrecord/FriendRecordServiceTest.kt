@@ -1,5 +1,6 @@
 package com.lwg.challenge.service.friendrecord
 
+import com.lwg.challenge.domain.challenge.Bet
 import com.lwg.challenge.domain.challenge.Challenge
 import com.lwg.challenge.domain.challenge.oneOnOne
 import com.lwg.challenge.domain.challenge.PairResult
@@ -7,7 +8,6 @@ import com.lwg.challenge.domain.challenge.ChallengeStatus
 import com.lwg.challenge.domain.challenge.ChallengeVerdict
 import com.lwg.challenge.domain.challenge.Participant
 import com.lwg.challenge.domain.challenge.ParticipantRole
-import com.lwg.challenge.domain.challenge.RejectRule
 import com.lwg.challenge.domain.verification.Verification
 import com.lwg.challenge.domain.verification.VerificationStatus
 import com.lwg.challenge.domain.challenge.Outcome
@@ -341,11 +341,10 @@ class FriendRecordServiceTest {
                     if (rejectedFriend) Participant.invited(friend).copy(rejected = true) else p(friend, ParticipantRole.OPPONENT),
                     p(stranger, ParticipantRole.OPPONENT),
                 ),
-                betContent = "치킨",
+                bet = Bet.Text("치킨"),
                 challengeDate = date,
                 deadline = date.plusDays(1).atStartOfDay(),
                 status = ChallengeStatus.COMPLETED,
-                rejectRule = RejectRule.CONTINUE,
                 createdAt = now,
                 completedAt = now,
             ),

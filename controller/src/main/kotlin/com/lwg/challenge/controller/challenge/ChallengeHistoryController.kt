@@ -1,5 +1,7 @@
 package com.lwg.challenge.controller.challenge
 
+import com.lwg.challenge.controller.challenge.dto.wirePoint
+import com.lwg.challenge.controller.challenge.dto.wireContent
 import com.lwg.challenge.controller.challenge.dto.ChallengeHistoryDto
 import com.lwg.challenge.controller.challenge.dto.ChallengeHistoryOtherDto
 import com.lwg.challenge.controller.challenge.dto.ChallengeHistoryMonthData
@@ -136,7 +138,10 @@ class ChallengeHistoryController(
         challengeDate = challengeDate,
         myMission = myMission,
         others = others.map { ChallengeHistoryOtherDto(nickname = it.nickname, mission = it.mission) },
-        bet = bet,
+        betType = bet.type,
+        betContent = bet.wireContent,
+        betPoint = bet.wirePoint,
+        myPayout = myPayout,
         // 내 시점 결과는 서비스가 이미 정했다 — 역할 기준 원본은 이 응답에 없다 (design §7-④).
         myResult = myResult,
     )

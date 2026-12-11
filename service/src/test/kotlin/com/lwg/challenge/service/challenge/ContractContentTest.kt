@@ -1,5 +1,6 @@
 package com.lwg.challenge.service.challenge
 
+import com.lwg.challenge.domain.challenge.Bet
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -28,11 +29,11 @@ class ContractContentTest {
             ContractContent.Party(nickname = challenger, mission = "운동 1시간"),
             ContractContent.Party(nickname = opponent, mission = opponentMission),
         ),
-        betContent = "커피 사기",
+        bet = Bet.Text("커피 사기"),
         challengeDate = challengeDate,
         oathDate = oathDate,
         // 2명 — 규칙 문장 없음. 이 파일의 기존 단언이 전부 2명 본문의 바이트 동일을 고정한다(group-challenge).
-        rule = null,
+        ruleSentence = null,
     )
 
     // ─── 1. 조사 ─────────────────────────────────────────────────
@@ -171,13 +172,125 @@ class ContractContentTest {
                 ContractContent.Party(nickname = "도윤", mission = "책 한 권 읽기"),
                 ContractContent.Party(nickname = "수아", mission = null),
             ),
-            betContent = "커피 사기",
+            bet = Bet.Text("커피 사기"),
             challengeDate = LocalDate.of(2027, 2, 28),
             oathDate = LocalDate.of(2026, 11, 30),
-            rule = null,
+            ruleSentence = null,
         )
         assertTrue(content.contains("· 마감: 2027년 2월 28일 24:00"), content)
         assertFalse(content.contains("3월 1일"), "마감이 다음 날짜로 적혔다:\n$content")
+    }
+
+    // ─── 내기 행 (point-bet 계약 §3.3) ─────────────────────────────
+
+    private fun renderBet(bet: Bet) = ContractContent.render(
+        parties = listOf(
+            ContractContent.Party(nickname = "도윤", mission = "운동 1시간"),
+            ContractContent.Party(nickname = "수아", mission = null),
+        ),
+        bet = bet,
+        challengeDate = LocalDate.of(2026, 12, 5),
+        oathDate = LocalDate.of(2026, 12, 1),
+        ruleSentence = null,
+    )
+
+    @Test
+    fun `POINT 내기 행은 1인당 금액에 천 단위 쉼표와 포인트`() {
+        val content = renderBet(Bet.Point(10_000))
+        assertTrue(content.contains("\n· 내기: 10,000 포인트\n· 마감: "), content)
+        assertTrue(renderBet(Bet.Point(1)).contains("· 내기: 1 포인트\n"))
+        assertTrue(renderBet(Bet.Point(1_000_000)).contains("· 내기: 1,000,000 포인트\n"))
+    }
+
+    @Test
+    fun `POINT 와 TEXT 는 내기 행과 정산 문장만 다르다 (P15)`() {
+        val text = renderBet(Bet.Text("치킨 사기"))
+        val point = renderBet(Bet.Point(10_000))
+
+        assertEquals(
+            text.replace("· 내기: 치킨 사기\n", "· 내기: 10,000 포인트\n")
+                .replace("\n\n서명한 맹세는", "\n\n${ContractContent.SETTLEMENT_POINT}\n서명한 맹세는"),
+            point,
+        )
+    }
+
+    // ─── 정산 문장 (point-bet P15, 계약 §3.3) ─────────────────────
+
+    @Test
+    fun `정산 문장은 사용자 확정 문장 그대로다`() {
+        assertEquals(
+            "판돈은 이기거나 비긴 사람이 나눠 갖고, 그런 사람이 없으면 사라진다. 기권하면 건 포인트를 돌려받지 못한다.",
+            ContractContent.SETTLEMENT_POINT,
+        )
+        assertEquals(ContractContent.SETTLEMENT_POINT, ContractContent.settlementSentenceOf(Bet.Point(1)))
+        assertEquals(null, ContractContent.settlementSentenceOf(Bet.Text("치킨 사기")))
+    }
+
+    @Test
+    fun `POINT 2명 - 정산 문장은 빈 줄 다음 첫 줄, 맺음말 바로 앞이다`() {
+        val expected = "영혼의 맹세\n" +
+            "\n" +
+            "2026년 12월 1일, 도윤과 수아는\n" +
+            "아래의 약속을 걸고 맹세한다.\n" +
+            "\n" +
+            "· 도윤의 미션: 운동 1시간\n" +
+            "· 수아의 미션: (수락 시 기재)\n" +
+            "· 내기: 10,000 포인트\n" +
+            "· 마감: 2026년 12월 5일 24:00\n" +
+            "\n" +
+            "판돈은 이기거나 비긴 사람이 나눠 갖고, 그런 사람이 없으면 사라진다. 기권하면 건 포인트를 돌려받지 못한다.\n" +
+            "서명한 맹세는 무를 수 없다."
+        assertEquals(expected, renderBet(Bet.Point(10_000)))
+    }
+
+    @Test
+    fun `POINT 3명 - 정산 문장은 규칙 문장 바로 다음 줄, 맺음말 바로 앞이다 (계약 §3-3 예)`() {
+        val content = ContractContent.render(
+            parties = listOf(
+                ContractContent.Party(nickname = "도윤", mission = "운동 1시간"),
+                ContractContent.Party(nickname = "수아", mission = null),
+                ContractContent.Party(nickname = "민수", mission = null),
+            ),
+            bet = Bet.Point(10_000),
+            challengeDate = LocalDate.of(2026, 12, 5),
+            oathDate = LocalDate.of(2026, 12, 1),
+            ruleSentence = ContractContent.RULE_CONTINUE,
+        )
+        val tail = "· 내기: 10,000 포인트\n" +
+            "· 마감: 2026년 12월 5일 24:00\n" +
+            "\n" +
+            "거절하거나 시작 전까지 응답하지 않은 사람은 빠지고, 남은 사람끼리 맹세를 지킨다.\n" +
+            "판돈은 이기거나 비긴 사람이 나눠 갖고, 그런 사람이 없으면 사라진다. 기권하면 건 포인트를 돌려받지 못한다.\n" +
+            "서명한 맹세는 무를 수 없다."
+        assertTrue(content.endsWith(tail), content)
+    }
+
+    @Test
+    fun `TEXT 3명 - 정산 문장이 없고 규칙 문장 다음이 바로 맺음말이다`() {
+        val content = ContractContent.render(
+            parties = listOf(
+                ContractContent.Party(nickname = "도윤", mission = "운동 1시간"),
+                ContractContent.Party(nickname = "수아", mission = null),
+                ContractContent.Party(nickname = "민수", mission = null),
+            ),
+            bet = Bet.Text("치킨 사기"),
+            challengeDate = LocalDate.of(2026, 12, 5),
+            oathDate = LocalDate.of(2026, 12, 1),
+            ruleSentence = ContractContent.RULE_CONTINUE,
+        )
+        assertTrue(content.endsWith("\n\n${ContractContent.RULE_CONTINUE}\n서명한 맹세는 무를 수 없다."), content)
+        assertFalse(content.contains(ContractContent.SETTLEMENT_POINT), content)
+    }
+
+    @Test
+    fun `POINT 금액 쉼표는 JVM 기본 로케일과 무관하다`() {
+        val saved = java.util.Locale.getDefault()
+        try {
+            java.util.Locale.setDefault(java.util.Locale.GERMANY) // 기본 로케일이면 10.000
+            assertTrue(renderBet(Bet.Point(10_000)).contains("· 내기: 10,000 포인트\n"))
+        } finally {
+            java.util.Locale.setDefault(saved)
+        }
     }
 
     // ─── 톤 (의도적으로 유지) ────────────────────────────────────

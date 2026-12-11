@@ -62,6 +62,10 @@ class ChallengeParticipantEntity(
     /** 거절했거나 "지금 시작"으로 빠졌다 (V16). `signedAt` 과 동시에 참일 수 없다(CHECK). */
     @Column(name = "rejected", nullable = false)
     var rejected: Boolean = false,
+
+    /** 정산으로 받은 포인트 (V17, point-bet). 정산된 POINT 판의 SIGNED 전원 non-null(0 포함), 그 외 null. */
+    @Column(name = "payout")
+    var payout: Long? = null,
 ) {
     companion object {
         const val ROLE_CHALLENGER = "CHALLENGER"

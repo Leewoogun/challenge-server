@@ -4,9 +4,9 @@ import com.lwg.challenge.domain.challenge.result
 import com.lwg.challenge.domain.challenge.opponent
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.lwg.challenge.controller.common.exception.GlobalExceptionHandler
+import com.lwg.challenge.domain.challenge.Bet
 import com.lwg.challenge.domain.challenge.Challenge
 import com.lwg.challenge.domain.challenge.oneOnOne
-import com.lwg.challenge.domain.challenge.RejectRule
 import com.lwg.challenge.domain.challenge.ChallengeStatus
 import com.lwg.challenge.domain.challenge.Outcome
 import com.lwg.challenge.domain.common.ResponseCode
@@ -98,7 +98,7 @@ class ChallengeCommandControllerTest {
     @Test
     fun `create - 정상 응답 + challengeDate 는 평문 ISO date 문자열이다`() {
         Mockito.`when`(
-            challengeCommandService.create(meId, listOf(7L), "운동 1시간", "커피 사기", "2026-07-28", SIG, null),
+            challengeCommandService.create(meId, listOf(7L), "운동 1시간", "TEXT", "커피 사기", null, "2026-07-28", SIG),
         ).thenReturn(challenge(id = 100L, status = ChallengeStatus.PENDING))
 
         mockMvc.perform(
@@ -106,7 +106,7 @@ class ChallengeCommandControllerTest {
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(
                     """
-                    {"opponentIds":[7],"myMission":"운동 1시간","betContent":"커피 사기","challengeDate":"2026-07-28","signature":"{\"v\":1,\"g\":1000,\"s\":[[100,200,110,210]]}"}
+                    {"opponentIds":[7],"myMission":"운동 1시간","betType":"TEXT","betContent":"커피 사기","challengeDate":"2026-07-28","signature":"{\"v\":1,\"g\":1000,\"s\":[[100,200,110,210]]}"}
                     """.trimIndent(),
                 ),
         )
@@ -124,13 +124,13 @@ class ChallengeCommandControllerTest {
     @Test
     fun `create - 친구가 아니면 code 700 + 확정 문구`() {
         Mockito.`when`(
-            challengeCommandService.create(meId, listOf(7L), "운동", "커피", "2026-07-28", SIG, null),
+            challengeCommandService.create(meId, listOf(7L), "운동", "TEXT", "커피", null, "2026-07-28", SIG),
         ).thenThrow(SnackbarException(ChallengeCommandService.MSG_NOT_FRIEND))
 
         mockMvc.perform(
             post("/api/v1/challenges")
                 .contentType(MediaType.APPLICATION_JSON)
-                .content("""{"opponentIds":[7],"myMission":"운동","betContent":"커피","challengeDate":"2026-07-28","signature":"{\"v\":1,\"g\":1000,\"s\":[[100,200,110,210]]}"}"""),
+                .content("""{"opponentIds":[7],"myMission":"운동","betType":"TEXT","betContent":"커피","challengeDate":"2026-07-28","signature":"{\"v\":1,\"g\":1000,\"s\":[[100,200,110,210]]}"}"""),
         )
             .andExpect(status().isOk)
             .andExpect(jsonPath("$.error").value(true))
@@ -150,6 +150,7 @@ class ChallengeCommandControllerTest {
                         mapOf(
                             "opponentId" to 7,
                             "myMission" to tooLong,
+                            "betType" to "TEXT",
                             "betContent" to "커피",
                             "challengeDate" to "2026-07-28",
                             "signature" to """{"v":1,"g":1000,"s":[[1,2,3,4]]}""",
@@ -168,7 +169,7 @@ class ChallengeCommandControllerTest {
         mockMvc.perform(
             post("/api/v1/challenges")
                 .contentType(MediaType.APPLICATION_JSON)
-                .content("""{"opponentIds":[0],"myMission":"운동","betContent":"커피","challengeDate":"2026-07-28","signature":"{\"v\":1,\"g\":1000,\"s\":[[100,200,110,210]]}"}"""),
+                .content("""{"opponentIds":[0],"myMission":"운동","betType":"TEXT","betContent":"커피","challengeDate":"2026-07-28","signature":"{\"v\":1,\"g\":1000,\"s\":[[100,200,110,210]]}"}"""),
         )
             .andExpect(status().isOk)
             .andExpect(jsonPath("$.error").value(true))
@@ -178,7 +179,7 @@ class ChallengeCommandControllerTest {
     @Test
     fun `create - challengeDate 는 문자열 그대로 service 에 전달된다`() {
         Mockito.`when`(
-            challengeCommandService.create(meId, listOf(7L), "운동", "커피", "2026-07-29", SIG, null),
+            challengeCommandService.create(meId, listOf(7L), "운동", "TEXT", "커피", null, "2026-07-29", SIG),
         ).thenReturn(
             challenge(
                 id = 101L,
@@ -191,7 +192,7 @@ class ChallengeCommandControllerTest {
         mockMvc.perform(
             post("/api/v1/challenges")
                 .contentType(MediaType.APPLICATION_JSON)
-                .content("""{"opponentIds":[7],"myMission":"운동","betContent":"커피","challengeDate":"2026-07-29","signature":"{\"v\":1,\"g\":1000,\"s\":[[100,200,110,210]]}"}"""),
+                .content("""{"opponentIds":[7],"myMission":"운동","betType":"TEXT","betContent":"커피","challengeDate":"2026-07-29","signature":"{\"v\":1,\"g\":1000,\"s\":[[100,200,110,210]]}"}"""),
         )
             .andExpect(status().isOk)
             .andExpect(jsonPath("$.data.challengeDate").value("2026-07-29"))
@@ -203,7 +204,7 @@ class ChallengeCommandControllerTest {
         mockMvc.perform(
             post("/api/v1/challenges")
                 .contentType(MediaType.APPLICATION_JSON)
-                .content("""{"opponentIds":[7],"myMission":"운동","betContent":"커피","signature":"{\"v\":1,\"g\":1000,\"s\":[[100,200,110,210]]}"}"""),
+                .content("""{"opponentIds":[7],"myMission":"운동","betType":"TEXT","betContent":"커피","signature":"{\"v\":1,\"g\":1000,\"s\":[[100,200,110,210]]}"}"""),
         )
             .andExpect(status().isOk)
             .andExpect(jsonPath("$.error").value(true))
@@ -220,7 +221,7 @@ class ChallengeCommandControllerTest {
         mockMvc.perform(
             post("/api/v1/challenges")
                 .contentType(MediaType.APPLICATION_JSON)
-                .content("""{"opponentIds":[7],"myMission":"운동","betContent":"커피","deadlineType":"TODAY","signature":"{\"v\":1,\"g\":1000,\"s\":[[100,200,110,210]]}"}"""),
+                .content("""{"opponentIds":[7],"myMission":"운동","betType":"TEXT","betContent":"커피","deadlineType":"TODAY","signature":"{\"v\":1,\"g\":1000,\"s\":[[100,200,110,210]]}"}"""),
         )
             .andExpect(status().isOk)
             .andExpect(jsonPath("$.error").value(true))
@@ -232,14 +233,14 @@ class ChallengeCommandControllerTest {
     @Test
     fun `create - 범위 밖 문구가 HTTP 200 + 700 으로 나간다`() {
         Mockito.`when`(
-            challengeCommandService.create(meId, listOf(7L), "운동", "커피", "2026-02-30", SIG, null),
+            challengeCommandService.create(meId, listOf(7L), "운동", "TEXT", "커피", null, "2026-02-30", SIG),
         ).thenThrow(SnackbarException(ChallengeCommandService.MSG_DATE_OUT_OF_RANGE))
 
         mockMvc.perform(
             post("/api/v1/challenges")
                 .contentType(MediaType.APPLICATION_JSON)
                 // 없는 날짜도 컨트롤러는 손대지 않고 원문 그대로 넘긴다 — 파싱은 service 의 STRICT 가 한다.
-                .content("""{"opponentIds":[7],"myMission":"운동","betContent":"커피","challengeDate":"2026-02-30","signature":"{\"v\":1,\"g\":1000,\"s\":[[100,200,110,210]]}"}"""),
+                .content("""{"opponentIds":[7],"myMission":"운동","betType":"TEXT","betContent":"커피","challengeDate":"2026-02-30","signature":"{\"v\":1,\"g\":1000,\"s\":[[100,200,110,210]]}"}"""),
         )
             .andExpect(status().isOk)
             .andExpect(jsonPath("$.error").value(true))
@@ -252,13 +253,229 @@ class ChallengeCommandControllerTest {
         mockMvc.perform(
             post("/api/v1/challenges")
                 .contentType(MediaType.APPLICATION_JSON)
-                .content("""{"opponentIds":[7],"myMission":"운동","betContent":"커피","challengeDate":[2026,7,28],"signature":"{\"v\":1,\"g\":1000,\"s\":[[100,200,110,210]]}"}"""),
+                .content("""{"opponentIds":[7],"myMission":"운동","betType":"TEXT","betContent":"커피","challengeDate":[2026,7,28],"signature":"{\"v\":1,\"g\":1000,\"s\":[[100,200,110,210]]}"}"""),
         )
             .andExpect(status().isOk)
             .andExpect(jsonPath("$.error").value(true))
             .andExpect(jsonPath("$.code").value(ResponseCode.SNACKBAR_ERROR))
             .andExpect(jsonPath("$.message").value("요청 형식이 올바르지 않습니다"))
         Mockito.verifyNoInteractions(challengeCommandService)
+    }
+
+    // ─── 1-1. point-bet — 내기 3필드 (계약 §2) ─────────────────────
+
+    @Test
+    fun `create - POINT 는 betType betContent betPoint 를 원문 그대로 service 에 넘긴다`() {
+        Mockito.`when`(
+            challengeCommandService.create(meId, listOf(7L), "운동", "POINT", null, 10_000L, "2026-07-28", SIG),
+        ).thenReturn(challenge(id = 100L, status = ChallengeStatus.PENDING))
+
+        mockMvc.perform(
+            post("/api/v1/challenges")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""{"opponentIds":[7],"myMission":"운동","betType":"POINT","betContent":null,"betPoint":10000,"challengeDate":"2026-07-28","signature":"{\"v\":1,\"g\":1000,\"s\":[[100,200,110,210]]}"}"""),
+        )
+            .andExpect(status().isOk)
+            .andExpect(jsonPath("$.error").value(false))
+            .andExpect(jsonPath("$.data.challengeId").value(100))
+    }
+
+    /** 🔴 키 누락과 명시적 null 은 같다(계약 §2, mobile 제안 F) — 둘 다 service 에 null 로 간다. */
+    @Test
+    fun `create - 내기 키 누락은 명시적 null 과 같다`() {
+        Mockito.`when`(
+            challengeCommandService.create(meId, listOf(7L), "운동", "TEXT", "커피", null, "2026-07-28", SIG),
+        ).thenReturn(challenge(id = 100L, status = ChallengeStatus.PENDING))
+
+        listOf(
+            """{"opponentIds":[7],"myMission":"운동","betType":"TEXT","betContent":"커피","challengeDate":"2026-07-28","signature":"{\"v\":1,\"g\":1000,\"s\":[[100,200,110,210]]}"}""",
+            """{"opponentIds":[7],"myMission":"운동","betType":"TEXT","betContent":"커피","betPoint":null,"challengeDate":"2026-07-28","signature":"{\"v\":1,\"g\":1000,\"s\":[[100,200,110,210]]}"}""",
+        ).forEach { body ->
+            mockMvc.perform(post("/api/v1/challenges").contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isOk)
+                .andExpect(jsonPath("$.error").value(false))
+                .andExpect(jsonPath("$.data.challengeId").value(100))
+        }
+        Mockito.verify(challengeCommandService, Mockito.times(2))
+            .create(meId, listOf(7L), "운동", "TEXT", "커피", null, "2026-07-28", SIG)
+    }
+
+    /** POINT 의 빈 문자열은 null 로 바꾸지 않는다 — service 가 조합 불일치(700)로 거부해야 하므로 원문 그대로 넘긴다. */
+    @Test
+    fun `create - 빈 문자열 betContent 는 null 로 접히지 않고 그대로 넘어간다`() {
+        Mockito.`when`(
+            challengeCommandService.create(meId, listOf(7L), "운동", "POINT", "", 10L, "2026-07-28", SIG),
+        ).thenThrow(SnackbarException(ChallengeCommandService.MSG_BET_MISMATCH))
+
+        mockMvc.perform(
+            post("/api/v1/challenges")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""{"opponentIds":[7],"myMission":"운동","betType":"POINT","betContent":"","betPoint":10,"challengeDate":"2026-07-28","signature":"{\"v\":1,\"g\":1000,\"s\":[[100,200,110,210]]}"}"""),
+        )
+            .andExpect(status().isOk)
+            .andExpect(jsonPath("$.code").value(ResponseCode.SNACKBAR_ERROR))
+            .andExpect(jsonPath("$.message").value("내기 내용을 다시 확인해주세요"))
+    }
+
+    /**
+     * 🔴 `betContent` 에 bean validation(@Size) 이 없다 — betType 이 없는 요청에 길이 문구가 먼저 나가면 계약의 검사 순서
+     * (종류 → 조합 → 길이)가 깨진다. 101자 + betType 없음은 service 까지 가서 '내기 종류' 문구가 나와야 한다.
+     */
+    @Test
+    fun `create - betType 없음 + 101자 내기는 길이가 아니라 내기 종류 문구다`() {
+        val tooLong = "가".repeat(101)
+        Mockito.`when`(
+            challengeCommandService.create(meId, listOf(7L), "운동", null, tooLong, null, "2026-07-28", SIG),
+        ).thenThrow(SnackbarException(ChallengeCommandService.MSG_BET_TYPE_INVALID))
+
+        mockMvc.perform(
+            post("/api/v1/challenges")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(
+                    objectMapper.writeValueAsString(
+                        mapOf(
+                            "opponentIds" to listOf(7),
+                            "myMission" to "운동",
+                            "betContent" to tooLong,
+                            "challengeDate" to "2026-07-28",
+                            "signature" to SIG,
+                        ),
+                    ),
+                ),
+        )
+            .andExpect(status().isOk)
+            .andExpect(jsonPath("$.code").value(ResponseCode.SNACKBAR_ERROR))
+            .andExpect(jsonPath("$.message").value("내기 종류를 선택해주세요"))
+    }
+
+    @Test
+    fun `create - 잔액 부족은 700 포인트가 부족해요`() {
+        Mockito.`when`(
+            challengeCommandService.create(meId, listOf(7L), "운동", "POINT", null, 2_000_000L, "2026-07-28", SIG),
+        ).thenThrow(SnackbarException(ChallengeCommandService.MSG_POINT_INSUFFICIENT))
+
+        mockMvc.perform(
+            post("/api/v1/challenges")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""{"opponentIds":[7],"myMission":"운동","betType":"POINT","betPoint":2000000,"challengeDate":"2026-07-28","signature":"{\"v\":1,\"g\":1000,\"s\":[[100,200,110,210]]}"}"""),
+        )
+            .andExpect(status().isOk)
+            .andExpect(jsonPath("$.error").value(true))
+            .andExpect(jsonPath("$.code").value(ResponseCode.SNACKBAR_ERROR))
+            .andExpect(jsonPath("$.message").value("포인트가 부족해요"))
+    }
+
+    // ─── P19 — betPoint 필드 전용 엄격 deserializer ──────────────
+
+    /** 🔴 본문 형식 검사 단계라 service 에 도달하지 않는다 — 서비스 검증 순서보다 먼저(계약 §2 에러 표). */
+    @Test
+    fun `create - P19 정수가 아닌 betPoint 는 700 걸 포인트는 정수로 입력해주세요 이고 service 를 부르지 않는다`() {
+        listOf("1.5", "10000.0", "\"10000\"", "true", "9223372036854775808", "[1]", "{}").forEach { bad ->
+            mockMvc.perform(
+                post("/api/v1/challenges")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("""{"opponentIds":[7],"myMission":"운동","betType":"POINT","betPoint":$bad,"challengeDate":"2026-07-28","signature":"{\"v\":1,\"g\":1000,\"s\":[[100,200,110,210]]}"}"""),
+            )
+                .andExpect(status().isOk)
+                .andExpect(jsonPath("$.error").value(true))
+                .andExpect(jsonPath("$.code").value(ResponseCode.SNACKBAR_ERROR))
+                .andExpect(jsonPath("$.message").value("걸 포인트는 정수로 입력해주세요"))
+        }
+        Mockito.verifyNoInteractions(challengeCommandService)
+    }
+
+    /** P19 문구는 betPoint 에만 — 다른 본문 형식 오류는 기존 문구 그대로다. */
+    @Test
+    fun `create - P19 다른 본문 형식 오류는 기존 문구 요청 형식이 올바르지 않습니다 그대로다`() {
+        listOf(
+            """{"opponentIds":}""",
+            """{"opponentIds":"x","myMission":"운동","betType":"POINT","betPoint":10}""",
+            """{"opponentIds":[7],"myMission":["운동"],"betType":"POINT","betPoint":10}""",
+        ).forEach { body ->
+            mockMvc.perform(post("/api/v1/challenges").contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isOk)
+                .andExpect(jsonPath("$.code").value(ResponseCode.SNACKBAR_ERROR))
+                .andExpect(jsonPath("$.message").value("요청 형식이 올바르지 않습니다"))
+        }
+        Mockito.verifyNoInteractions(challengeCommandService)
+    }
+
+    @Test
+    fun `create - P19 정수 betPoint 는 Long 그대로 service 에 넘어간다`() {
+        Mockito.`when`(
+            challengeCommandService.create(meId, listOf(7L), "운동", "POINT", null, Long.MAX_VALUE, "2026-07-28", SIG),
+        ).thenReturn(challenge(id = 100L, status = ChallengeStatus.PENDING))
+
+        mockMvc.perform(
+            post("/api/v1/challenges")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""{"opponentIds":[7],"myMission":"운동","betType":"POINT","betContent":null,"betPoint":9223372036854775807,"challengeDate":"2026-07-28","signature":"{\"v\":1,\"g\":1000,\"s\":[[100,200,110,210]]}"}"""),
+        )
+            .andExpect(status().isOk)
+            .andExpect(jsonPath("$.error").value(false))
+            .andExpect(jsonPath("$.data.challengeId").value(100))
+    }
+
+    /** G29 — 옛 앱이 rejectRule 을 보내도 알 수 없는 키라 무시되고 200 이다(받는 필드가 없다). */
+    @Test
+    fun `create - G29 rejectRule CANCEL_ALL 을 보내도 200 이고 무시된다`() {
+        Mockito.`when`(
+            challengeCommandService.create(meId, listOf(7L, 8L), "운동", "TEXT", "커피", null, "2026-07-28", SIG),
+        ).thenReturn(challenge(id = 100L, status = ChallengeStatus.PENDING))
+
+        mockMvc.perform(
+            post("/api/v1/challenges")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("""{"opponentIds":[7,8],"myMission":"운동","betType":"TEXT","betContent":"커피","challengeDate":"2026-07-28","signature":"{\"v\":1,\"g\":1000,\"s\":[[100,200,110,210]]}","rejectRule":"CANCEL_ALL"}"""),
+        )
+            .andExpect(status().isOk)
+            .andExpect(jsonPath("$.error").value(false))
+            .andExpect(jsonPath("$.data.challengeId").value(100))
+        Mockito.verify(challengeCommandService).create(meId, listOf(7L, 8L), "운동", "TEXT", "커피", null, "2026-07-28", SIG)
+    }
+
+    @Test
+    fun `accept - 잔액 부족은 705 포인트가 부족해요`() {
+        Mockito.`when`(challengeCommandService.accept(anyLong(), anyLong(), anyString(), anyString()))
+            .thenThrow(OneButtonDialogException(ChallengeCommandService.MSG_POINT_INSUFFICIENT))
+
+        mockMvc.perform(
+            post("/api/v1/challenges/7/accept")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(mapOf("myMission" to "책", "signature" to ACCEPT_SIG))),
+        )
+            .andExpect(status().isOk)
+            .andExpect(jsonPath("$.error").value(true))
+            .andExpect(jsonPath("$.code").value(ResponseCode.ONE_BUTTON_DIALOG_ERROR))
+            .andExpect(jsonPath("$.message").value("포인트가 부족해요"))
+    }
+
+    @Test
+    fun `listReceived - POINT 도전장은 betContent null + betPoint number`() {
+        Mockito.`when`(challengeCommandService.listReceived(meId)).thenReturn(
+            listOf(
+                ReceivedChallengeView(
+                    challengeId = 8L,
+                    challenger = PersonView(userId = 42L, nickname = "민수", profileImageUrl = null),
+                    challengerMission = "운동",
+                    bet = Bet.Point(10_000L),
+                    challengeDate = LocalDate.of(2026, 7, 28),
+                    deadline = LocalDateTime.of(2026, 7, 29, 0, 0),
+                    createdAt = LocalDateTime.of(2026, 7, 28, 2, 11, 0),
+                    participantCount = 2,
+                    members = emptyList(),
+                ),
+            ),
+        )
+
+        val raw = mockMvc.perform(get("/api/v1/challenges/received"))
+            .andExpect(status().isOk)
+            .andExpect(jsonPath("$.data.challenges[0].betType").value("POINT"))
+            .andExpect(jsonPath("$.data.challenges[0].betPoint").value(10_000))
+            .andReturn().response.contentAsString
+        assertTrue(raw.contains(""""betContent":null"""), "POINT 의 betContent 는 키째 null. actual=$raw")
+        assertTrue(raw.contains(""""betPoint":10000"""), "betPoint 는 JSON number. actual=$raw")
+        assertTrue(!raw.contains(""""bet":"""), "옛 bet 키가 없어야 한다. actual=$raw")
     }
 
     // ─── 2. GET /challenges/received ─────────────────────────────
@@ -271,12 +488,11 @@ class ChallengeCommandControllerTest {
                     challengeId = 7L,
                     challenger = PersonView(userId = 42L, nickname = "민수", profileImageUrl = "https://cdn/u/42.jpg"),
                     challengerMission = "오늘 운동 1시간 하기",
-                    betContent = "커피 사기",
+                    bet = Bet.Text("커피 사기"),
                     challengeDate = LocalDate.of(2026, 7, 28),
                     deadline = LocalDateTime.of(2026, 7, 29, 0, 0),
                     // 나노초가 붙은 값 — 응답에서는 잘려야 한다.
                     createdAt = LocalDateTime.of(2026, 7, 28, 2, 11, 0, 123_456_000),
-                    rejectRule = RejectRule.CANCEL_ALL,
                     participantCount = 2,
                     members = emptyList(),
                 ),
@@ -293,14 +509,16 @@ class ChallengeCommandControllerTest {
             .andExpect(jsonPath("$.data.challenges[0].opponent.nickname").value("민수"))
             .andExpect(jsonPath("$.data.challenges[0].opponent.profileImageUrl").value("https://cdn/u/42.jpg"))
             .andExpect(jsonPath("$.data.challenges[0].opponent.mission").value("오늘 운동 1시간 하기"))
+            .andExpect(jsonPath("$.data.challenges[0].betType").value("TEXT"))
             .andExpect(jsonPath("$.data.challenges[0].betContent").value("커피 사기"))
+            .andExpect(jsonPath("$.data.challenges[0].betPoint").value(null as Any?))
             .andExpect(jsonPath("$.data.challenges[0].challengeDate").value("2026-07-28"))
             .andExpect(jsonPath("$.data.challenges[0].deadline").value("2026-07-29 00:00:00"))
             // 🔴 `.123456` 이 남으면 안 된다 (api-contract 확정: 초 단위 절삭).
             .andExpect(jsonPath("$.data.challenges[0].createdAt").value("2026-07-28 02:11:00"))
-            // group-challenge 계약 §9 — 1:1 은 2명 · 다른 초대자 0 · 파기 규칙.
+            // group-challenge 계약 §9 — 1:1 은 2명 · 다른 초대자 0. rejectRule 키는 G29 로 삭제됐다.
             .andExpect(jsonPath("$.data.challenges[0].participantCount").value(2))
-            .andExpect(jsonPath("$.data.challenges[0].rejectRule").value("CANCEL_ALL"))
+            .andExpect(jsonPath("$.data.challenges[0].rejectRule").doesNotExist())
             .andExpect(jsonPath("$.data.challenges[0].members").isArray)
             .andExpect(jsonPath("$.data.challenges[0].members.length()").value(0))
     }
@@ -313,11 +531,10 @@ class ChallengeCommandControllerTest {
                     challengeId = 7L,
                     challenger = PersonView(userId = 42L, nickname = "민수", profileImageUrl = null),
                     challengerMission = "운동",
-                    betContent = "커피",
+                    bet = Bet.Text("커피"),
                     challengeDate = LocalDate.of(2026, 7, 28),
                     deadline = LocalDateTime.of(2026, 7, 29, 0, 0),
                     createdAt = LocalDateTime.of(2026, 7, 28, 2, 11, 0),
-                    rejectRule = RejectRule.CANCEL_ALL,
                     participantCount = 2,
                     members = emptyList(),
                 ),

@@ -8,6 +8,7 @@ import com.lwg.challenge.domain.userrecord.UserRecordRepository
 import com.lwg.challenge.domain.userrecord.applying
 import com.lwg.challenge.domain.verification.VerificationRepository
 import com.lwg.challenge.domain.verification.VerificationStatus
+import com.lwg.challenge.service.point.PointService
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
 import java.time.Clock
@@ -53,6 +54,14 @@ import java.time.LocalDateTime
  *
  * 🔴 **기권 전용 집계 함수를 만들지 마라.** 만드는 순간 `ChallengeVerdict` KDoc 이 경계하는
  * *"두 벌의 규칙"* 이 실제로 생긴다.
+ *
+ * ## 🔴 포인트 정산·만료 환불도 여기다 (point-bet 계약 §5·§6)
+ *
+ * `COMPLETED` 로 가는 유일한 함수라 정산 경로(자정 배치 · 1:1 기권 · 그룹에서 1명 남는 기권)가 자동으로 하나다.
+ * 돈이 걸리면서 *"배치 vs 기권/취소"* 경합이 이중 지급·이중 환불 경로가 되므로 [judge]·[expire] 의 첫 조회를
+ * **`findByIdForUpdate`** 로 잠근다(계획 D6). 기권은 같은 트랜잭션에서 이미 같은 행을 잠근 채 [judge] 를 부르므로
+ * 재진입 잠금은 무해하다. 2차 안전망은 원장 `UNIQUE(challenge_id, user_id, reason)`.
+ * 그래도 `ApplicationEventPublisher` 는 없다 — 위 "알림을 보내지 않는다" 는 그대로다.
  */
 @Service
 class ChallengeJudgementService(
@@ -60,6 +69,8 @@ class ChallengeJudgementService(
     private val verificationRepository: VerificationRepository,
     private val userRecordRepository: UserRecordRepository,
     private val clock: Clock,
+    /** 정산·만료 환불 (point-bet). `MANDATORY` — 이 빈의 트랜잭션 안에서만 부른다. */
+    private val pointService: PointService,
 ) {
 
     /**
@@ -74,7 +85,8 @@ class ChallengeJudgementService(
      */
     @Transactional
     fun judge(challengeId: Long): Boolean {
-        val challenge = challengeRepository.findById(challengeId) ?: return false
+        // 🔴 잠금 조회 — 트랜잭션 첫 문장(계획 D6). 기다린 쪽은 갱신된 행을 다시 읽어 아래 가드에서 멈춘다.
+        val challenge = challengeRepository.findByIdForUpdate(challengeId) ?: return false
         // 멱등 가드. 목록을 뽑은 뒤 상태가 바뀌었으면 여기서 끝난다.
         if (challenge.status != ChallengeStatus.IN_PROGRESS) return false
 
@@ -108,13 +120,14 @@ class ChallengeJudgementService(
             }
         }
 
-        challengeRepository.save(
-            challenge.copy(
-                status = ChallengeStatus.COMPLETED,
-                completedAt = now,
-                participants = challenge.participants.map { p -> outcomeByUser[p.userId]?.let { p.copy(outcome = it) } ?: p },
-            ),
+        val completed = challenge.copy(
+            status = ChallengeStatus.COMPLETED,
+            completedAt = now,
+            participants = challenge.participants.map { p -> outcomeByUser[p.userId]?.let { p.copy(outcome = it) } ?: p },
         )
+        // 🔴 정산(point-bet 계약 §6) — 판정값만 입력으로 받는다. TEXT 면 그대로 돌아온다.
+        //    잠금 순서: 챌린지 행(위) → 사용자 행(userId 오름차순) → user_stats(아래).
+        challengeRepository.save(pointService.settle(completed, now))
 
         // user_stats — 신규 사용자는 row 가 없을 수 있어 0 채움에서 시작한다 (계약 §3.3 "row 부재").
         // 🔴 참가자별 정확히 1건(G5). 진행 중 그룹에서 먼저 기권한 사람도 **여기서** 반영된다 — 기권 시점에는
@@ -149,10 +162,13 @@ class ChallengeJudgementService(
      */
     @Transactional
     fun expire(challengeId: Long): Boolean {
-        val challenge = challengeRepository.findById(challengeId) ?: return false
+        // 🔴 잠금 조회(계획 D6) — 만료와 신청 취소·마지막 수락이 겹쳐도 환불은 한 번이다.
+        val challenge = challengeRepository.findByIdForUpdate(challengeId) ?: return false
         if (challenge.status != ChallengeStatus.PENDING) return false
 
         challengeRepository.save(challenge.copy(status = ChallengeStatus.EXPIRED))
+        // 서명자 전원 환불(point-bet 계약 §5). 미서명자는 묶인 게 없다.
+        pointService.refundSigned(listOf(challenge), LocalDateTime.now(clock))
         return true
     }
 

@@ -27,13 +27,18 @@ import java.time.LocalDateTime
 data class Challenge(
     val id: Long?,
     val participants: List<Participant>,
-    val betContent: String,
+    /** 내기 (point-bet). 생성 후 바뀌지 않는다. */
+    val bet: Bet,
     val challengeDate: LocalDate,
     val deadline: LocalDateTime,
     val status: ChallengeStatus,
-    val rejectRule: RejectRule,
     val createdAt: LocalDateTime,
     val completedAt: LocalDateTime?,
+    /**
+     * 정산 시 소멸한 포인트 (point-bet, 계약 §6). 정산 전·TEXT 는 null.
+     * 정산된 POINT 판은 받는 사람(WIN/DRAW)이 없으면 [pot] 전체, 있으면 0.
+     */
+    val burnedPoint: Long? = null,
 ) {
     init {
         require(participants.size >= 2) { "참가자는 2명 이상이다: ${participants.size} (challengeId=$id)" }
@@ -46,7 +51,20 @@ data class Challenge(
         require(participants.map { it.userId }.toSet().size == participants.size) {
             "같은 사람이 두 번 참가할 수 없다 (challengeId=$id)"
         }
+        if (bet is Bet.Text) {
+            require(burnedPoint == null && participants.all { it.payout == null }) {
+                "TEXT 내기에는 정산 값(burnedPoint·payout)이 없다 (challengeId=$id)"
+            }
+        }
+        require(burnedPoint == null || burnedPoint >= 0) { "burnedPoint 는 0 이상: $burnedPoint (challengeId=$id)" }
     }
+
+    /**
+     * 판돈 = 서명한 사람 수 × 1인당 금액 (계약 §3 `pot`). TEXT 면 null.
+     * 서명 수가 바뀌는 PENDING 동안에도 그 시점 서명 수로 계산된다.
+     */
+    val pot: Long?
+        get() = (bet as? Bet.Point)?.let { Math.multiplyExact(it.amount, signed.size.toLong()) }
 
     val challenger: Participant get() = participants.first()
 
@@ -92,7 +110,16 @@ data class Participant(
     /** 이 사람 관점 결과. 판정 전 null. 진행 중 그룹의 기권자는 기권 즉시 LOSE (G4). */
     val outcome: Outcome?,
     val forfeited: Boolean,
+    /**
+     * 정산으로 받은 포인트 (point-bet). 정산된 POINT 판의 SIGNED 전원 non-null(0 포함).
+     * TEXT·정산 전·미서명은 null.
+     */
+    val payout: Long? = null,
 ) {
+    init {
+        require(payout == null || payout >= 0) { "payout 은 0 이상: $payout (userId=$userId)" }
+    }
+
     val response: ParticipantResponse
         get() = when {
             signedAt != null -> ParticipantResponse.SIGNED
@@ -120,9 +147,6 @@ enum class ParticipantRole { CHALLENGER, OPPONENT }
 
 /** 계약 §0.2. */
 enum class ParticipantResponse { SIGNED, WAITING, REJECTED }
-
-/** 거절 시 규칙 (결정 G3). 2명 챌린지는 두 규칙의 결과가 같아 항상 [CANCEL_ALL] 로 저장한다. */
-enum class RejectRule { CANCEL_ALL, CONTINUE }
 
 enum class ChallengeStatus {
     PENDING,

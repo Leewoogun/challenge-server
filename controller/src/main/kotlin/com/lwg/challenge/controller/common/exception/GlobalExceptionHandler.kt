@@ -74,6 +74,10 @@ class GlobalExceptionHandler {
      * 원인 메시지는 Jackson 내부 문구(영문 + 클래스명)라 **사용자에게 노출하지 않는다** —
      * 모바일이 `message` 를 가공 없이 화면에 띄우기 때문이다 (challenge-create 계약 "공통 규약").
      * 진단 정보는 로그로만 남긴다.
+     *
+     * **예외: 필드 전용 deserializer 가 사용자 문구를 실어 던진 경우**([UserFacingJsonException], 예: point-bet P19
+     * `betPoint` 비정수 → `걸 포인트는 정수로 입력해주세요`). cause 체인에서 그 예외를 찾으면 그 문구를 700 으로 낸다.
+     * 그 외 본문 오류의 문구는 그대로다.
      */
     @ExceptionHandler(HttpMessageNotReadableException::class)
     fun handleNotReadable(e: HttpMessageNotReadableException): ResponseEntity<BaseResponse> {
@@ -82,9 +86,20 @@ class GlobalExceptionHandler {
             BaseResponse(
                 error = true,
                 code = ResponseCode.SNACKBAR_ERROR,
-                message = "요청 형식이 올바르지 않습니다",
+                message = e.findUserFacing()?.userMessage ?: "요청 형식이 올바르지 않습니다",
             )
         )
+    }
+
+    /** cause 체인에서 [UserFacingJsonException] 을 찾는다. 순환 cause 에 대비해 같은 예외를 두 번 보지 않는다. */
+    private fun Throwable.findUserFacing(): UserFacingJsonException? {
+        val seen = HashSet<Throwable>()
+        var t: Throwable? = this
+        while (t != null && seen.add(t)) {
+            if (t is UserFacingJsonException) return t
+            t = t.cause
+        }
+        return null
     }
 
     /**

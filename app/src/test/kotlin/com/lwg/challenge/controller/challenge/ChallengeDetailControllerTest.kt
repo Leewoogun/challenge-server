@@ -3,7 +3,7 @@ package com.lwg.challenge.controller.challenge
 import com.lwg.challenge.controller.common.exception.GlobalExceptionHandler
 import com.lwg.challenge.domain.challenge.Outcome
 import com.lwg.challenge.domain.challenge.ParticipantResponse
-import com.lwg.challenge.domain.challenge.RejectRule
+import com.lwg.challenge.domain.challenge.Bet
 import com.lwg.challenge.domain.challenge.ChallengeStatus
 import com.lwg.challenge.domain.verification.VerificationStatus
 import com.lwg.challenge.service.verification.PartyVerificationView
@@ -99,7 +99,9 @@ class ChallengeDetailControllerTest {
             .andExpect(jsonPath("$.code").value(ResponseCode.SUCCESS))
             .andExpect(jsonPath("$.data.challengeId").value(7))
             .andExpect(jsonPath("$.data.status").value("IN_PROGRESS"))
-            .andExpect(jsonPath("$.data.rejectRule").value("CANCEL_ALL"))
+            // G29 — rejectRule 키 삭제. TEXT 판이라 정산 문장은 키 존재 + null (P15).
+            .andExpect(jsonPath("$.data.rejectRule").doesNotExist())
+            .andExpect(jsonPath("$.data.settlementSentence").value(null as Any?))
             .andExpect(jsonPath("$.data.canStartNow").value(false))
             // 나 → 신청자 → 초대 순 (계약 §0.4). 컨트롤러는 순서를 바꾸지 않는다.
             .andExpect(jsonPath("$.data.participants[0].userId").value(1))
@@ -360,6 +362,7 @@ class ChallengeDetailControllerTest {
         forfeited = false,
         outcome = null,
         verification = null,
+        payout = null,
     )
 
     private fun fullView() = ChallengeDetailView(
@@ -367,9 +370,10 @@ class ChallengeDetailControllerTest {
         status = ChallengeStatus.IN_PROGRESS,
         challengeDate = "2026-08-03",
         deadline = LocalDateTime.of(2026, 8, 4, 0, 0, 0),
-        betContent = "커피 사기",
-        rejectRule = RejectRule.CANCEL_ALL,
+        bet = Bet.Text("커피 사기"),
+        pot = null,
         ruleSentence = null,
+        settlementSentence = null,
         canStartNow = false,
         participants = listOf(
             ParticipantView(
@@ -386,6 +390,7 @@ class ChallengeDetailControllerTest {
                 // IN_PROGRESS 라 null 이다.
                 outcome = null,
                 verification = verified(),
+                payout = null,
             ),
             ParticipantView(
                 userId = 14L,
@@ -406,6 +411,7 @@ class ChallengeDetailControllerTest {
                     photoDeleted = false,
                     aiReason = null,
                 ),
+                payout = null,
             ),
         ),
         contract = ContractView(content = "영혼의 맹세\n\n...", isFinalized = true),

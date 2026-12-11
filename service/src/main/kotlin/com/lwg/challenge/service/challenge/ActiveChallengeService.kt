@@ -1,5 +1,6 @@
 package com.lwg.challenge.service.challenge
 
+import com.lwg.challenge.domain.challenge.Bet
 import com.lwg.challenge.domain.challenge.Challenge
 import com.lwg.challenge.domain.challenge.ChallengeRepository
 import com.lwg.challenge.domain.challenge.ChallengeStatus
@@ -97,7 +98,9 @@ class ActiveChallengeService(
                     )
                 },
                 deadline = c.deadline,
-                bet = c.betContent,
+                bet = c.bet,
+                // 서버가 확정한 내 지급액 그대로(계약 §0.3) — TEXT · 정산 전(IN_PROGRESS) null.
+                myPayout = me.payout,
             )
         }
     }
@@ -123,7 +126,10 @@ data class ActiveChallengeView(
     /** 서명한 나머지 전원, 신청자 → 초대 순 (계약 §10). */
     val others: List<ActiveOtherView>,
     val deadline: LocalDateTime,
-    val bet: String,
+    /** 내기 (point-bet 계약 §0.2). 컨트롤러가 3필드로 펼친다. */
+    val bet: Bet,
+    /** 내가 정산으로 받은 포인트 (계약 §0.4). TEXT · 정산 전 null, 정산 후 non-null(0 포함). */
+    val myPayout: Long?,
 )
 
 data class ActiveOtherView(
