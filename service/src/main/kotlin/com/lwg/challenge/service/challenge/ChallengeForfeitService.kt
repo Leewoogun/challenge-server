@@ -14,6 +14,7 @@ import com.lwg.challenge.service.notification.ChallengeNotificationEvent
 import org.springframework.context.ApplicationEventPublisher
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
+import java.time.Clock
 import java.time.LocalDateTime
 
 /**
@@ -32,7 +33,7 @@ import java.time.LocalDateTime
  *
  * ## 🔴 전적 집계를 새로 쓰지 않는다 — [ChallengeJudgementService.judge] 를 그대로 부른다
  *
- * 이 서비스가 하는 일은 **검증 4종 + 기권자 기록**(참가자 행의 `forfeited`, V15)뿐이고, 판정·`COMPLETED` 전이·
+ * 이 서비스가 하는 일은 **검증 5종 + 기권자 기록**(참가자 행의 `forfeited`, V15)뿐이고, 판정·`COMPLETED` 전이·
  * `user_stats` 는 전부 `judge()` 가 한다. 자정 배치가 부르는 바로 그 함수다.
  *
  * 여기서 집계를 새로 쓰면 **기권 경로와 배치 경로가 두 벌의 규칙을 갖는다** —
@@ -58,7 +59,7 @@ import java.time.LocalDateTime
  * ## 에러 코드 — `ChallengeCommandService` / `VerificationService` 배분을 그대로 따른다
  *
  * - **700 (스낵바)** — 권한 위반
- * - **705 (단일버튼 다이얼로그)** — *"네 화면이 이미 낡았다"* (없음 / 상태가 다름 / 이미 인증함)
+ * - **705 (단일버튼 다이얼로그)** — *"네 화면이 이미 낡았다"* (없음 / 상태가 다름 / 마감 지남 / 이미 인증함)
  *
  * ⚠️ 계약 초안은 4가지를 전부 700 으로 적었으나 **705 로 고쳤다** (계약 §4 협의 이력).
  * 초안대로면 `"챌린지를 찾을 수 없어요"` 라는 **같은 문장**이 상세·취소·인증에서는 다이얼로그,
@@ -79,6 +80,8 @@ class ChallengeForfeitService(
      * 리스너가 아예 실행되지 않으므로 **미발송이 공짜로 성립한다.**
      */
     private val eventPublisher: ApplicationEventPublisher,
+    /** KST 벽시계(ADR-0010) — 마감 경계 판정에만 쓴다. */
+    private val clock: Clock,
 ) {
 
     /**
@@ -86,7 +89,7 @@ class ChallengeForfeitService(
      * 전적까지 반영된다(1:1 은 항상 이 경우).
      *
      * 순서:
-     * 1. 잠금 조회 → 검증 4종 (서명한 당사자 / `IN_PROGRESS` / 아직 기권 안 함 / 내 인증 없음)
+     * 1. 잠금 조회 → 검증 5종 (서명한 당사자 / `IN_PROGRESS` / 마감 전 / 아직 기권 안 함 / 내 인증 없음)
      * 2. 내 참가자 행 `forfeited = true`
      * 3. 남은 1명 → [ChallengeJudgementService.judge] (배치와 **같은 함수**) / 2명+ → 내 `outcome` 만 판정 함수로 확정
      * 4. `CHALLENGE_FORFEITED` 이벤트 — 나머지 당사자 전원 (커밋 후 발송)
@@ -109,6 +112,14 @@ class ChallengeForfeitService(
         val mine = challenge.participantOf(me) ?: throw SnackbarException(MSG_NOT_MINE)
         if (challenge.status != ChallengeStatus.IN_PROGRESS) {
             throw OneButtonDialogException(MSG_NOT_IN_PROGRESS)
+        }
+        // 🔴 마감이 지나면 기권할 수 없다(challenge-detail-ux D2). 마감 ~ 판정 배치(00:05, 실패 시 더 길게) 사이에
+        //    상태는 아직 IN_PROGRESS 라 이 검사가 없으면 기권이 통과해 **이미 정해진 결과를 바꾼다** — 예: 1:1 둘 다
+        //    미인증(BOTH_LOSE)인데 한쪽이 기권해 상대가 WIN, 포인트 판돈이 넘어간다.
+        //    경계는 인증 제출(`VerificationService`)·배치 대상 선정(`deadline <= now`)과 같게 닫는다.
+        //    705 — 상태 검사와 같은 계열("네 화면이 이미 낡았다": 마감이 지난 화면에 기권 버튼이 남아 있다).
+        if (!LocalDateTime.now(clock).isBefore(challenge.deadline)) {
+            throw OneButtonDialogException(MSG_DEADLINE_PASSED)
         }
         // 진행 중인데 서명하지 않은 참가자 = 그룹에서 거절·제외된 사람. 계약 당사자가 아니다. 상태 검사 **뒤에** 두는
         // 이유: 1:1 에서 수락 전 상대가 부르면 지금처럼 "진행 중인 챌린지만" 이 먼저 나가야 한다.
@@ -186,6 +197,7 @@ class ChallengeForfeitService(
         const val MSG_NOT_FOUND = "챌린지를 찾을 수 없어요"
         const val MSG_NOT_MINE = "내 챌린지가 아니에요"
         const val MSG_NOT_IN_PROGRESS = "진행 중인 챌린지만 기권할 수 있어요"
+        const val MSG_DEADLINE_PASSED = "마감이 지나 기권할 수 없어요"
         const val MSG_ALREADY_VERIFIED = "이미 인증해서 기권할 수 없어요"
         const val MSG_ALREADY_FORFEITED = "이미 기권한 챌린지예요"
     }

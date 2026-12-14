@@ -40,7 +40,9 @@ class PointBetJudgementTest {
     /** 마감(2026-08-25 00:00 KST) 5분 뒤. */
     private val clock = Clock.fixed(Instant.parse("2026-08-24T15:05:00Z"), KstTime.ZONE)
     private val judgement = ChallengeJudgementService(challenges, verifications, userRecords, clock, PointService(points))
-    private val forfeit = ChallengeForfeitService(challenges, verifications, judgement, events)
+    /** 기권은 마감 전에만 된다(challenge-detail-ux D2) — 기권 경로 정산 테스트는 마감 전 시각에서 부른다. */
+    private val beforeDeadline = Clock.fixed(Instant.parse("2026-08-24T05:00:00Z"), KstTime.ZONE)
+    private val forfeit = ChallengeForfeitService(challenges, verifications, judgement, events, beforeDeadline)
 
     private companion object {
         const val ID = 7L

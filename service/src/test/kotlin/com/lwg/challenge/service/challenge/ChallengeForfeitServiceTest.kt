@@ -75,6 +75,7 @@ class ChallengeForfeitServiceTest {
         verifications,
         judgementService,
         events,
+        clock,
     )
 
     private companion object {
@@ -412,6 +413,39 @@ class ChallengeForfeitServiceTest {
         )
         assertEquals(resultBefore, stored().result, "결과도 재판정되지 않는다")
         assertEquals(CHALLENGER, stored().forfeitedBy)
+    }
+
+    // ─── 마감 경계 (challenge-detail-ux D2) ───────────────────────
+    //
+    // 마감(2026-08-25 00:00 KST) ~ 판정 배치 사이엔 상태가 아직 IN_PROGRESS 다. 경계는 인증 제출·배치 대상 선정과
+    // 같게 닫는다(`deadline <= now` 이면 거부).
+
+    private fun serviceAt(instant: String) = ChallengeForfeitService(
+        challenges,
+        verifications,
+        ChallengeJudgementService(challenges, verifications, userRecords, Clock.fixed(Instant.parse(instant), KstTime.ZONE), PointService(points)),
+        events,
+        Clock.fixed(Instant.parse(instant), KstTime.ZONE),
+    )
+
+    @Test
+    fun `마감 1초 전에는 기권할 수 있다`() {
+        val view = serviceAt("2026-08-24T14:59:59Z").forfeit(me = CHALLENGER, challengeId = CHALLENGE_ID)
+
+        assertEquals(ChallengeStatus.COMPLETED, view.status)
+        assertEquals(Outcome.LOSE, view.myResult)
+    }
+
+    @Test
+    fun `마감 정각과 그 이후에는 705 로 거부되고 아무것도 바뀌지 않는다`() {
+        listOf("2026-08-24T15:00:00Z", "2026-08-24T15:00:01Z", "2026-08-24T15:05:00Z").forEach { at ->
+            val e = assertThrows<BusinessException>("at=$at") {
+                serviceAt(at).forfeit(me = CHALLENGER, challengeId = CHALLENGE_ID)
+            }
+            assertEquals(ResponseCode.ONE_BUTTON_DIALOG_ERROR, e.code, "at=$at")
+            assertEquals(ChallengeForfeitService.MSG_DEADLINE_PASSED, e.message, "at=$at")
+            assertNothingHappened()
+        }
     }
 
     // ─── helper ──────────────────────────────────────────────────

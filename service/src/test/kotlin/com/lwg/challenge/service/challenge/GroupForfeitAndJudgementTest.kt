@@ -17,6 +17,8 @@ import com.lwg.challenge.service.point.FakePointRepository
 import com.lwg.challenge.service.point.PointService
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
+import com.lwg.challenge.domain.common.ResponseCode
+import com.lwg.challenge.domain.common.exception.BusinessException
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -47,7 +49,7 @@ class GroupForfeitAndJudgementTest {
     private val clock = Clock.fixed(Instant.parse("2026-08-24T05:00:00Z"), KstTime.ZONE)
     private val points = FakePointRepository()
     private val judgement = ChallengeJudgementService(challenges, verifications, userRecords, clock, PointService(points))
-    private val forfeit = ChallengeForfeitService(challenges, verifications, judgement, events)
+    private val forfeit = ChallengeForfeitService(challenges, verifications, judgement, events, clock)
 
     private val id = 7L
     private val a = 1L // 신청자
@@ -112,6 +114,39 @@ class GroupForfeitAndJudgementTest {
         assertNull(outcomeOf(c))
         // Q4 — 전적은 챌린지가 끝날 때 한 번에 쓴다.
         assertTrue(userRecords.all().isEmpty(), "진행 중 그룹 기권은 전적을 아직 쓰지 않는다")
+    }
+
+    // ─── 마감 경계 (challenge-detail-ux D2) — 남은 사람 2명+ 그룹 ─────────
+
+    private fun forfeitAt(instant: String): ChallengeForfeitService {
+        val at = Clock.fixed(Instant.parse(instant), KstTime.ZONE)
+        return ChallengeForfeitService(
+            challenges, verifications, ChallengeJudgementService(challenges, verifications, userRecords, at, PointService(points)), events, at,
+        )
+    }
+
+    @Test
+    fun `그룹 - 마감 1초 전에는 기권할 수 있다`() {
+        seedGroup()
+
+        val view = forfeitAt("2026-08-24T14:59:59Z").forfeit(b, id)
+
+        assertEquals(ChallengeStatus.IN_PROGRESS, view.status)
+        assertEquals(Outcome.LOSE, outcomeOf(b))
+    }
+
+    @Test
+    fun `그룹 - 마감 정각과 그 이후에는 705 로 거부되고 기권자 기록이 남지 않는다`() {
+        seedGroup()
+
+        listOf("2026-08-24T15:00:00Z", "2026-08-24T15:05:00Z").forEach { at ->
+            val e = assertThrows<BusinessException>("at=$at") { forfeitAt(at).forfeit(b, id) }
+            assertEquals(ResponseCode.ONE_BUTTON_DIALOG_ERROR, e.code, "at=$at")
+            assertEquals(ChallengeForfeitService.MSG_DEADLINE_PASSED, e.message, "at=$at")
+            assertEquals(false, stored().participantOf(b)!!.forfeited, "at=$at")
+            assertNull(outcomeOf(b), "at=$at")
+            assertTrue(events.published.isEmpty(), "at=$at")
+        }
     }
 
     @Test
