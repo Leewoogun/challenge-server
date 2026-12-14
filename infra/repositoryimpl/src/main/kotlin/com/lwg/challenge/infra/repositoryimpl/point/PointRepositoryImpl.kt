@@ -44,6 +44,12 @@ class PointRepositoryImpl(
 
     override fun balanceOf(userId: Long): Long? = jpa.findPoints(userId)
 
+    override fun balancesOf(userIds: Collection<Long>): Map<Long, Long> {
+        if (userIds.isEmpty()) return emptyMap()
+        return jpa.findPointsByIds(userIds.toSet())
+            .associate { row -> (row[0] as Number).toLong() to (row[1] as Number).toLong() }
+    }
+
     override fun findLedgerByUser(userId: Long): List<PointLedgerEntry> =
         jpa.findAllByUserIdOrderByIdAsc(userId).map { it.toDomain() }
 

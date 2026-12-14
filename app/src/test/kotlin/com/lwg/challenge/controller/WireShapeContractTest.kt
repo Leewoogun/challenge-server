@@ -11,6 +11,9 @@ import com.lwg.challenge.controller.challenge.dto.ActiveChallengeListData
 import com.lwg.challenge.controller.challenge.dto.ActiveChallengeMeDto
 import com.lwg.challenge.controller.challenge.dto.ActiveChallengeOtherDto
 import com.lwg.challenge.controller.challenge.dto.ActiveChallengeResponse
+import com.lwg.challenge.controller.challenge.dto.BetEligibilityData
+import com.lwg.challenge.controller.challenge.dto.BetEligibilityItem
+import com.lwg.challenge.controller.challenge.dto.BetEligibilityResponse
 import com.lwg.challenge.controller.challenge.dto.CancelChallengeData
 import com.lwg.challenge.controller.challenge.dto.CancelChallengeResponse
 import com.lwg.challenge.controller.challenge.dto.ChallengeCreateData
@@ -703,6 +706,19 @@ class WireShapeContractTest {
             dataOf(CancelChallengeResponse(CancelChallengeData(1L))),
             "CancelChallengeData",
         )
+    }
+
+    /**
+     * notification-landing N7 §1 — `GET /challenges/bet-eligibility`.
+     * 🔴 잔액 숫자가 어디에도 없다(계약 §0) — 항목 키 집합을 **정확히** 고정해 잔액 필드가 끼어들면 실패시킨다.
+     */
+    @Test
+    fun `BetEligibilityResponse - betPoint + items 배열, 항목은 userId·canBet 뿐`() {
+        val data = dataOf(BetEligibilityResponse(BetEligibilityData(10_000L, listOf(BetEligibilityItem(12L, true), BetEligibilityItem(15L, false)))))
+        assertEquals(setOf("betPoint", "items"), keysOf(data), "BetEligibilityData 키 집합 고정")
+        assertEquals(setOf("userId", "canBet"), keysOf(data.path("items").first()), "BetEligibilityItem 키 집합 고정 — 잔액 필드 금지")
+        assertTrue(data.path("betPoint").isIntegralNumber)
+        assertTrue(data.path("items").first().path("canBet").isBoolean, "canBet 은 JSON boolean")
     }
 
     @Test

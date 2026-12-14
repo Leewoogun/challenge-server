@@ -36,6 +36,14 @@ interface PointRepository {
     /** 현재 잔액. 사용자 행이 없으면 null. (`/users/me`) */
     fun balanceOf(userId: Long): Long?
 
+    /**
+     * 여러 사용자의 현재 잔액을 한 번에 읽는다(notification-landing N7 — 걸 수 있는지 판정). **잠그지 않는다**(일반 SELECT).
+     * 사용자 행이 없는 id 는 결과에 없다. 빈 입력이면 빈 맵(쿼리 없음).
+     *
+     * 🔴 이 숫자는 서비스 안에서 판정(`잔액 ≥ betPoint`)에만 쓴다 — 응답으로 내리지 않는다(계약 §0).
+     */
+    fun balancesOf(userIds: Collection<Long>): Map<Long, Long>
+
     /** 사용자별 원장, id 오름차순. 불변식(`points = Σ amount`) 검증용. */
     fun findLedgerByUser(userId: Long): List<PointLedgerEntry>
 

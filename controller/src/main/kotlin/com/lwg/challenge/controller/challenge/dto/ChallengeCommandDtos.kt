@@ -350,3 +350,35 @@ data class ForfeitChallengeData(
     @JsonFormat(shape = JsonFormat.Shape.STRING, pattern = WIRE_DATETIME)
     val completedAt: LocalDateTime?,
 )
+
+// ─── 7. GET /api/v1/challenges/bet-eligibility (notification-landing N7 §1) ──
+
+@Schema(description = "걸 수 있는지 응답 — 초대하려는 친구마다 canBet 불리언만. 잔액 숫자는 어디에도 없다")
+data class BetEligibilityResponse(
+    val data: BetEligibilityData,
+) : BaseResponse()
+
+@Schema(description = "판정 결과")
+data class BetEligibilityData(
+    @field:Schema(
+        example = "10000",
+        description = "판정에 쓴 금액 — 요청 그대로. 앱이 늦게 온 응답을 현재 금액과 대조해 버리는 데 쓴다",
+    )
+    val betPoint: Long,
+
+    @field:Schema(description = "요청의 userIds 순서 그대로, 같은 개수")
+    val items: List<BetEligibilityItem>,
+)
+
+@Schema(description = "초대자 한 명의 판정")
+data class BetEligibilityItem(
+    @field:Schema(example = "12")
+    val userId: Long,
+
+    @field:Schema(
+        example = "true",
+        description = "그 사용자의 현재 잔액 ≥ betPoint 이면 true(같으면 걸 수 있다). 조회 시점의 값이다 — " +
+            "생성 요청에서 서버가 같은 검사를 다시 한다",
+    )
+    val canBet: Boolean,
+)

@@ -41,4 +41,11 @@ interface PointLedgerJpaRepository : JpaRepository<PointLedgerEntity, Long> {
     /** 현재 잔액. 사용자 행이 없으면 null. */
     @Query(value = "SELECT points FROM users WHERE id = :userId", nativeQuery = true)
     fun findPoints(@Param("userId") userId: Long): Long?
+
+    /**
+     * 여러 사용자의 현재 잔액 — 행마다 `[id, points]`. 없는 id 는 행이 없다. 잠그지 않는다(N7 판정용 조회).
+     * `users.points` 를 엔티티에 매핑하지 않으므로 [findPoints] 와 같은 native 경로다.
+     */
+    @Query(value = "SELECT id, points FROM users WHERE id IN (:userIds)", nativeQuery = true)
+    fun findPointsByIds(@Param("userIds") userIds: Collection<Long>): List<Array<Any>>
 }

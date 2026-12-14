@@ -52,6 +52,22 @@ class PointService(
         pointRepository.change(userId, challengeId, PointReason.BET_LOCK, -bet.amount, at)
 
     /**
+     * 사람마다 "현재 잔액 ≥ [amount]" 인지 (notification-landing N7 — §1 조회·§2 생성 검증 공통 판정).
+     *
+     * 경계는 수락 차감 조건(`points − amount ≥ 0`)과 같다 — 같으면 걸 수 있다. 사용자 행이 없으면 false.
+     * **잠그지 않는다**(조회). 생성과 수락 사이의 변동은 수락의 조건부 차감(705)이 막는다(계약 §2).
+     *
+     * 🔴 잔액 숫자는 이 메서드 밖으로 나가지 않는다 — 불리언만 돌려준다(계약 §0).
+     *
+     * @return [userIds] 의 각 id → 걸 수 있으면 true. 입력 순서를 보존한다.
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    fun canAfford(userIds: List<Long>, amount: Long): Map<Long, Boolean> {
+        val balances = pointRepository.balancesOf(userIds)
+        return userIds.associateWith { id -> (balances[id] ?: return@associateWith false) >= amount }
+    }
+
+    /**
      * 파기·취소·만료·탈퇴 삭제 — [challenges] 각각의 `SIGNED` 전원에게 `BET_REFUND`(+betPoint) (계약 §5).
      * TEXT 챌린지는 건너뛴다.
      *

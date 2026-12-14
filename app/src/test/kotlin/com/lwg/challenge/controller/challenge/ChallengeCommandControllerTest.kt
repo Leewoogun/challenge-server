@@ -12,12 +12,15 @@ import com.lwg.challenge.domain.challenge.Outcome
 import com.lwg.challenge.domain.common.ResponseCode
 import com.lwg.challenge.domain.common.exception.OneButtonDialogException
 import com.lwg.challenge.domain.common.exception.SnackbarException
+import com.lwg.challenge.service.challenge.BetEligibilityItemView
+import com.lwg.challenge.service.challenge.BetEligibilityView
 import com.lwg.challenge.service.challenge.ChallengeCommandService
 import com.lwg.challenge.service.challenge.PersonView
 import com.lwg.challenge.service.challenge.ReceivedChallengeView
 import com.lwg.challenge.service.challenge.ChallengeDetailService
 import com.lwg.challenge.service.challenge.ChallengeForfeitService
 import com.lwg.challenge.service.challenge.ForfeitView
+import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
@@ -793,6 +796,96 @@ class ChallengeCommandControllerTest {
             .andExpect(status().isOk)
             .andExpect(jsonPath("$.code").value(ResponseCode.SNACKBAR_ERROR))
             .andExpect(jsonPath("$.message").value("내 챌린지가 아니에요"))
+    }
+
+    // ─── 7. GET /challenges/bet-eligibility (notification-landing N7 §1) ──
+
+    private fun eligibility(betPoint: Long, vararg items: Pair<Long, Boolean>) = BetEligibilityView(
+        betPoint = betPoint,
+        items = items.map { (id, can) -> BetEligibilityItemView(id, can) },
+    )
+
+    @Test
+    fun `betEligibility - userIds 쉼표형과 반복형이 같은 목록으로 service 에 가고 같은 응답이다`() {
+        Mockito.`when`(challengeCommandService.betEligibility(meId, 10_000L, listOf(12L, 15L)))
+            .thenReturn(eligibility(10_000L, 12L to true, 15L to false))
+
+        val comma = mockMvc.perform(get("/api/v1/challenges/bet-eligibility?betPoint=10000&userIds=12,15"))
+            .andExpect(status().isOk)
+            .andExpect(jsonPath("$.code").value(ResponseCode.SUCCESS))
+            .andExpect(jsonPath("$.data.betPoint").value(10_000))
+            .andExpect(jsonPath("$.data.items[0].userId").value(12))
+            .andExpect(jsonPath("$.data.items[0].canBet").value(true))
+            .andExpect(jsonPath("$.data.items[1].userId").value(15))
+            .andExpect(jsonPath("$.data.items[1].canBet").value(false))
+            .andReturn().response.getContentAsString(Charsets.UTF_8)
+        val repeated = mockMvc.perform(get("/api/v1/challenges/bet-eligibility?betPoint=10000&userIds=12&userIds=15"))
+            .andExpect(status().isOk)
+            .andReturn().response.getContentAsString(Charsets.UTF_8)
+        // 쉼표 뒤 공백도 같다(원소마다 쉼표로 다시 나눈 뒤 trim).
+        val mixed = mockMvc.perform(get("/api/v1/challenges/bet-eligibility").param("betPoint", "10000").param("userIds", "12, 15"))
+            .andExpect(status().isOk)
+            .andReturn().response.getContentAsString(Charsets.UTF_8)
+
+        assertEquals(objectMapper.readTree(comma), objectMapper.readTree(repeated))
+        assertEquals(objectMapper.readTree(comma), objectMapper.readTree(mixed))
+    }
+
+    @Test
+    fun `betEligibility - 응답 data 키는 betPoint·items, 항목 키는 userId·canBet 뿐 (잔액 숫자 없음)`() {
+        Mockito.`when`(challengeCommandService.betEligibility(meId, 1L, listOf(3L)))
+            .thenReturn(eligibility(1L, 3L to true))
+
+        val root = objectMapper.readTree(
+            mockMvc.perform(get("/api/v1/challenges/bet-eligibility").param("betPoint", "1").param("userIds", "3"))
+                .andReturn().response.getContentAsString(Charsets.UTF_8),
+        )
+        assertEquals(setOf("error", "code", "message", "data"), root.fieldNames().asSequence().toSet())
+        assertEquals(setOf("betPoint", "items"), root.path("data").fieldNames().asSequence().toSet())
+        assertEquals(setOf("userId", "canBet"), root.path("data").path("items").first().fieldNames().asSequence().toSet())
+    }
+
+    /** 숫자 아닌 userIds 는 null 로 넘겨 service 가 계약 문구(700)를 낸다 — 타입 변환 예외(500/400)가 아니다. */
+    @Test
+    fun `betEligibility - userIds 없음·빈 값·숫자 아님은 null 로 넘어가 700 이다`() {
+        Mockito.`when`(challengeCommandService.betEligibility(meId, 10_000L, null))
+            .thenThrow(SnackbarException(ChallengeCommandService.MSG_OPPONENTS_EMPTY))
+
+        listOf("", "&userIds=", "&userIds=abc", "&userIds=12,abc", "&userIds=12&userIds=x", "&userIds=12,,15", "&userIds=1.5").forEach { q ->
+            mockMvc.perform(get("/api/v1/challenges/bet-eligibility?betPoint=10000$q"))
+                .andExpect(status().isOk)
+                .andExpect(jsonPath("$.error").value(true))
+                .andExpect(jsonPath("$.code").value(ResponseCode.SNACKBAR_ERROR))
+                .andExpect(jsonPath("$.message").value("함께할 친구를 골라주세요"))
+        }
+    }
+
+    @Test
+    fun `betEligibility - betPoint 없음·정수 아님은 null 로 넘어가 700 이다`() {
+        Mockito.`when`(challengeCommandService.betEligibility(meId, null, listOf(12L)))
+            .thenThrow(SnackbarException(ChallengeCommandService.MSG_BET_POINT_INVALID))
+
+        listOf("", "betPoint=&", "betPoint=abc&", "betPoint=1.5&", "betPoint=10000.0&", "betPoint=9223372036854775808&").forEach { q ->
+            mockMvc.perform(get("/api/v1/challenges/bet-eligibility?${q}userIds=12"))
+                .andExpect(status().isOk)
+                .andExpect(jsonPath("$.code").value(ResponseCode.SNACKBAR_ERROR))
+                .andExpect(jsonPath("$.message").value("걸 포인트를 1 이상 입력해주세요"))
+        }
+    }
+
+    @Test
+    fun `betEligibility - 친구 아님 700 은 data 없이 나간다`() {
+        Mockito.`when`(challengeCommandService.betEligibility(meId, 10_000L, listOf(12L)))
+            .thenThrow(SnackbarException(ChallengeCommandService.MSG_NOT_FRIEND))
+
+        val root = objectMapper.readTree(
+            mockMvc.perform(get("/api/v1/challenges/bet-eligibility?betPoint=10000&userIds=12"))
+                .andExpect(status().isOk)
+                .andReturn().response.getContentAsString(Charsets.UTF_8),
+        )
+        assertEquals(ResponseCode.SNACKBAR_ERROR, root.path("code").asInt())
+        assertEquals("친구에게만 챌린지를 걸 수 있어요", root.path("message").asText())
+        assertTrue(!root.has("data"), "canBet 이 하나도 나가지 않는다")
     }
 
     // ─── fixtures ────────────────────────────────────────────────

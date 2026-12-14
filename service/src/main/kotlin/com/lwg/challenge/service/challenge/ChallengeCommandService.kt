@@ -98,7 +98,9 @@ class ChallengeCommandService(
      *
      * ## 🔴 검사 순서 = 계약 §2 에러 표 순서
      * 초대 목록 → 내기 종류 → 내기 조합 → 미션 길이 → TEXT 내기 길이 → POINT 금액 → 서명 → 날짜 →
-     * 사용자·친구 → **잔액(마지막)**. 잔액이 마지막인 이유: 입력·권한 문제로 거부될 요청이 사용자 행을 잠그지 않게.
+     * 사용자·친구 → 초대자 잔액(N7 §2, POINT 만) → **신청자 잔액(마지막)**. 잔액이 마지막인 이유: 입력·권한 문제로 거부될
+     * 요청이 사용자 행을 잠그지 않게. 초대 목록 모양과 사용자·친구 검사는 [betEligibility] 와 같은 함수다
+     * ([requireInviteeShape]·[loadInvitees]) — 조회와 생성이 같은 검사·같은 문구·같은 순서를 쓴다(N7 계약 §1).
      * 잔액 검사와 차감은 한 문장이고(조건부 UPDATE), 실패하면 트랜잭션 롤백으로 챌린지·참가자 행이 사라지며
      * 알림은 `AFTER_COMMIT` 이라 나가지 않는다.
      */
@@ -113,10 +115,7 @@ class ChallengeCommandService(
         challengeDate: String,
         signature: String,
     ): Challenge {
-        if (opponentIds.isEmpty()) throw SnackbarException(MSG_OPPONENTS_EMPTY)
-        if (opponentIds.size > MAX_INVITEES) throw SnackbarException(MSG_TOO_MANY_OPPONENTS)
-        if (opponentIds.toSet().size != opponentIds.size) throw SnackbarException(MSG_DUPLICATE_OPPONENT)
-        if (me in opponentIds) throw SnackbarException(MSG_SELF_CHALLENGE)
+        requireInviteeShape(me, opponentIds)
 
         val type = BetType.entries.firstOrNull { it.name == betType } ?: throw SnackbarException(MSG_BET_TYPE_INVALID)
         // POINT 에서 빈 문자열 betContent 도 "있음" 이다 — null 로 보지 않는다(계약 §2).
@@ -142,15 +141,11 @@ class ChallengeCommandService(
         val now: LocalDateTime = nowKst()
         val schedule: ChallengeSchedule = KstDeadlineCalculator.scheduleFor(parseSelectableDate(challengeDate, now))
 
-        val users = userRepository.findAllByIds(opponentIds + me)
-        // SUSPENDED / DELETED 사용자의 존재 자체를 알려주지 않는다 (friends 검색과 동일 방침).
-        if (opponentIds.any { users[it]?.status != UserStatus.ACTIVE }) {
-            throw SnackbarException(MSG_OPPONENT_NOT_FOUND)
-        }
-        // G8 — 전원이 **신청자와** 친구. 참가자끼리는 아니어도 된다.
-        if (opponentIds.any { !isFriend(me, it) }) {
-            throw SnackbarException(MSG_NOT_FRIEND)
-        }
+        val users = loadInvitees(me, opponentIds)
+
+        // N7 §2 — 초대자 잔액. 친구 검사 다음, 신청자 차감 앞(동시에 부족하면 초대자 문구). INSERT 전이라 거부되면
+        //    챌린지·계약서·알림·원장이 하나도 생기지 않는다. 잠그지 않는다(조회) — 이후 변동은 수락의 705 가 막는다.
+        if (bet is Bet.Point) requireInviteesCanAfford(opponentIds, bet.amount, users)
 
         val toInsert = Challenge(
             id = null,
@@ -200,6 +195,35 @@ class ChallengeCommandService(
         opponentIds.forEach { publishNotification(it, me, NotificationType.CHALLENGE_REQUEST, challengeId, group) }
 
         return created
+    }
+
+    // ─── 1-1. 걸 수 있는지 (notification-landing N7 §1) ───────────────
+
+    /**
+     * 초대하려는 친구마다 "현재 잔액 ≥ [betPoint]" 인지 (`GET /challenges/bet-eligibility`).
+     *
+     * 🔴 검사는 생성([create])과 **같은 함수·같은 문구·같은 순서**다(계약 §1 에러 표): 금액 → 초대 목록 비었음 →
+     * [requireInviteeShape](인원·중복·자기 자신) → [loadInvitees](없는·비활성 사용자 → 친구 아님) → 잔액 판정.
+     * 친구가 아니거나 없는 사용자가 하나라도 있으면 700 으로 끝나 `canBet` 을 하나도 내리지 않는다(잔액 정보 누설 방지).
+     *
+     * 잔액은 잠그지 않는다(조회). 숫자는 이 서비스 밖으로 나가지 않는다 — 결과는 불리언뿐이다(계약 §0).
+     *
+     * @param betPoint 파싱된 금액. 없음·정수 아님은 컨트롤러가 null 로 넘긴다 → 1 미만과 같은 문구.
+     * @param userIds 파싱된 초대 목록. 없음·숫자 아님은 컨트롤러가 null 로 넘긴다 → 빈 목록과 같은 문구.
+     * @return items 는 [userIds] 순서 그대로, 같은 개수.
+     */
+    @Transactional(readOnly = true)
+    fun betEligibility(me: Long, betPoint: Long?, userIds: List<Long>?): BetEligibilityView {
+        if (betPoint == null || betPoint < 1) throw SnackbarException(MSG_BET_POINT_INVALID)
+        val invitees = userIds.orEmpty()
+        requireInviteeShape(me, invitees)
+        loadInvitees(me, invitees)
+
+        val affordable = pointService.canAfford(invitees, betPoint)
+        return BetEligibilityView(
+            betPoint = betPoint,
+            items = invitees.map { BetEligibilityItemView(userId = it, canBet = affordable.getValue(it)) },
+        )
     }
 
     // ─── 2. 목록 ─────────────────────────────────────────────────
@@ -521,6 +545,49 @@ class ChallengeCommandService(
         return date
     }
 
+    // ─── 초대 검사 (생성 §2 · 걸 수 있는지 §1 공통 — 여기 한 곳) ──────────────
+
+    /**
+     * 초대 목록 모양: 빈 목록 → 5명 이상 → 같은 id 중복 → 나 자신 포함. 무비용(쿼리 없음).
+     * [create]·[betEligibility] 가 같은 함수를 쓴다 — 순서·문구를 바꾸면 두 API 가 함께 바뀐다.
+     */
+    private fun requireInviteeShape(me: Long, invitees: List<Long>) {
+        if (invitees.isEmpty()) throw SnackbarException(MSG_OPPONENTS_EMPTY)
+        if (invitees.size > MAX_INVITEES) throw SnackbarException(MSG_TOO_MANY_OPPONENTS)
+        if (invitees.toSet().size != invitees.size) throw SnackbarException(MSG_DUPLICATE_OPPONENT)
+        if (me in invitees) throw SnackbarException(MSG_SELF_CHALLENGE)
+    }
+
+    /**
+     * 초대 대상: 없는·비활성(탈퇴 포함) 사용자 → 친구 아님. [create]·[betEligibility] 공통.
+     *
+     * @return 초대자 + 신청자 행 (계약서 렌더·부족 문구의 닉네임에 쓴다).
+     */
+    private fun loadInvitees(me: Long, invitees: List<Long>): Map<Long, User> {
+        val users = userRepository.findAllByIds(invitees + me)
+        // SUSPENDED / DELETED 사용자의 존재 자체를 알려주지 않는다 (friends 검색과 동일 방침).
+        if (invitees.any { users[it]?.status != UserStatus.ACTIVE }) {
+            throw SnackbarException(MSG_OPPONENT_NOT_FOUND)
+        }
+        // G8 — 전원이 **신청자와** 친구. 참가자끼리는 아니어도 된다.
+        if (invitees.any { !isFriend(me, it) }) {
+            throw SnackbarException(MSG_NOT_FRIEND)
+        }
+        return users
+    }
+
+    /**
+     * N7 §2 — 초대자 중 현재 잔액 < [amount] 인 사람을 **초대 순**으로 모아 700. 판정은 [betEligibility] 의
+     * `canBet` 과 같은 함수([PointService.canAfford])다.
+     */
+    private fun requireInviteesCanAfford(invitees: List<Long>, amount: Long, users: Map<Long, User>) {
+        val affordable = pointService.canAfford(invitees, amount)
+        val short = invitees.filter { affordable[it] != true }
+        if (short.isNotEmpty()) {
+            throw SnackbarException(inviteePointShortMessage(short.map { users[it]?.nickname ?: UNKNOWN_NICKNAME }))
+        }
+    }
+
     /** `friendships` 에 어느 방향이든 ACCEPTED row 가 있으면 친구. */
     private fun isFriend(me: Long, opponentId: Long): Boolean =
         friendshipRepository.findBetween(me, opponentId)
@@ -629,8 +696,32 @@ class ChallengeCommandService(
         /** 생성(700)·수락(705) 공통 문구 (계약 §1). */
         const val MSG_POINT_INSUFFICIENT = "포인트가 부족해요"
         private const val UNKNOWN_NICKNAME = "(알 수 없음)"
+
+        // ── notification-landing 계약 §2 신규 ──
+        /** 초대자 잔액 부족(생성 700) 문구의 꼬리. 앞에 이름이 붙는다 — [inviteePointShortMessage]. */
+        const val MSG_INVITEE_POINT_SHORT_SUFFIX = "님의 포인트가 부족해서 걸 수 없어요"
+
+        /**
+         * `지연님의 포인트가 부족해서 걸 수 없어요` / `지연·소영님의 …` — 이름 사이는 붙여 쓴 가운뎃점, 초대 순(계약 §2).
+         */
+        fun inviteePointShortMessage(nicknames: List<String>): String =
+            nicknames.joinToString("·") + MSG_INVITEE_POINT_SHORT_SUFFIX
     }
 }
+
+/** 걸 수 있는지 판정 결과 (notification-landing N7 §1). 잔액 숫자는 없다. */
+data class BetEligibilityView(
+    /** 판정에 쓴 금액 — 요청 그대로. */
+    val betPoint: Long,
+    /** 요청 순서 그대로, 같은 개수. */
+    val items: List<BetEligibilityItemView>,
+)
+
+/** 초대자 한 명의 판정. `canBet` = 현재 잔액 ≥ betPoint. */
+data class BetEligibilityItemView(
+    val userId: Long,
+    val canBet: Boolean,
+)
 
 /** 사람 한 명의 표시 정보. 탈퇴자는 익명화 닉네임 그대로, row 가 없으면 `(알 수 없음)`. */
 data class PersonView(

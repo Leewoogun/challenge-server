@@ -194,6 +194,9 @@ class PointBetIntegrationTest {
 
     @Test
     fun `생성 잔액 부족은 700 이고 챌린지 참가자 계약서 알림이 하나도 남지 않으며 잔액이 그대로다`() {
+        // notification-landing N7 §2 — 초대자도 부족하면 초대자 문구가 먼저 나간다. 이 테스트는 **신청자** 부족(롤백 경로)을
+        // 보므로 초대자 민수는 판돈 이상을 갖게 준비한다.
+        setGrantBalance(minsu, GRANT + 1)
         val raw = create(me, listOf(minsu), pointBet(GRANT + 1))
 
         assertEquals(ResponseCode.SNACKBAR_ERROR, raw.path("code").asInt())
@@ -286,9 +289,10 @@ class PointBetIntegrationTest {
 
     @Test
     fun `수락 잔액 부족은 705 이고 서명이 기록되지 않으며 잔액이 그대로다`() {
-        // 민수는 다른 판에 700,000 을 걸어 300,000 만 남는다.
-        createPoint(minsu, listOf(me), 700_000L)
+        // 도전장을 받은 **뒤** 민수가 다른 판에 700,000 을 걸어 300,000 만 남는다.
+        // (notification-landing N7 §2 — 생성 시점에 초대자가 부족하면 생성이 700 으로 막히므로 "생성 뒤 잔액 변동" 경로로 준비)
         val id = createPoint(me, listOf(minsu), 400_000L)
+        createPoint(minsu, listOf(jiyeon), 700_000L)
         val minsuLedgerBefore = ledger(minsu)
 
         val raw = rawJson(
@@ -738,6 +742,16 @@ class PointBetIntegrationTest {
         // 실제 가입과 같은 경로(조건부 UPDATE + 원장 1행)로 1,000,000 을 준다 — points = Σ원장 이 처음부터 성립한다.
         TransactionTemplate(transactionManager).executeWithoutResult { pointService.grantSignup(id, now) }
         return id
+    }
+
+    /**
+     * 챌린지 원장이 없는 사용자의 잔액을 [target] 으로 — 가입 지급 행 금액을 함께 바꿔 points = Σ원장 을 유지한다
+     * (E2E `setBalance`·`play.sh cmd_balance` 와 같은 방식).
+     */
+    private fun setGrantBalance(userId: Long, target: Long) {
+        check(count("SELECT COUNT(*) FROM point_ledger WHERE user_id = ? AND challenge_id IS NOT NULL", userId) == 0)
+        jdbcTemplate.update("UPDATE point_ledger SET amount = ? WHERE user_id = ? AND challenge_id IS NULL AND reason = 'SIGNUP_GRANT'", target, userId)
+        jdbcTemplate.update("UPDATE users SET points = ? WHERE id = ?", target, userId)
     }
 
     private fun befriend(a: Long, b: Long) {

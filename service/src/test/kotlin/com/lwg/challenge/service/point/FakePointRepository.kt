@@ -61,6 +61,14 @@ class FakePointRepository(
 
     override fun balanceOf(userId: Long): Long? = balances[userId]
 
+    /** [balancesOf] 호출 기록 — "TEXT 는 잔액을 보지 않는다" 단언용. */
+    val balanceReads: MutableList<Collection<Long>> = mutableListOf()
+
+    override fun balancesOf(userIds: Collection<Long>): Map<Long, Long> {
+        balanceReads += userIds.toList()
+        return userIds.mapNotNull { id -> balances[id]?.let { id to it } }.toMap()
+    }
+
     override fun findLedgerByUser(userId: Long): List<PointLedgerEntry> = ledger.filter { it.userId == userId }
 
     override fun findLedgerByChallenge(challengeId: Long): List<PointLedgerEntry> =

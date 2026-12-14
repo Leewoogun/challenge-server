@@ -4,6 +4,9 @@ import com.lwg.challenge.controller.challenge.dto.wirePoint
 import com.lwg.challenge.controller.challenge.dto.wireContent
 import com.lwg.challenge.controller.challenge.dto.AcceptChallengeBody
 import com.lwg.challenge.controller.challenge.dto.AcceptChallengeResponse
+import com.lwg.challenge.controller.challenge.dto.BetEligibilityData
+import com.lwg.challenge.controller.challenge.dto.BetEligibilityItem
+import com.lwg.challenge.controller.challenge.dto.BetEligibilityResponse
 import com.lwg.challenge.controller.challenge.dto.CancelChallengeData
 import com.lwg.challenge.controller.challenge.dto.ChallengeDetailData
 import com.lwg.challenge.controller.challenge.dto.ChallengeDetailResponse
@@ -48,6 +51,7 @@ import org.springframework.web.bind.annotation.PathVariable
 import org.springframework.web.bind.annotation.PostMapping
 import org.springframework.web.bind.annotation.RequestBody
 import org.springframework.web.bind.annotation.RequestMapping
+import org.springframework.web.bind.annotation.RequestParam
 import org.springframework.web.bind.annotation.RestController
 import java.time.temporal.ChronoUnit
 
@@ -166,6 +170,35 @@ class ChallengeCommandController(
                 status = created.status,
                 challengeDate = created.challengeDate,
                 deadline = created.deadline,
+            ),
+        )
+    }
+
+    @GetMapping("/challenges/bet-eligibility")
+    @Operation(
+        summary = "걸 수 있는지 — 초대하려는 친구마다 포인트 판정 (notification-landing N7)",
+        description = "친구마다 canBet = 그 사람의 현재 잔액 ≥ betPoint(같으면 true). **잔액 숫자는 내리지 않는다** — 불리언뿐이다. " +
+            "items 는 요청 userIds 순서 그대로다. canBet 은 조회 시점 값이고 생성(POST /challenges)이 같은 검사를 다시 한다. " +
+            "userIds 는 `userIds=12,15` 와 `userIds=12&userIds=15` 둘 다 받는다. " +
+            "에러는 전부 700 이고 생성과 같은 검사·문구·순서다: betPoint 없음·정수 아님·1 미만 → userIds 없음·빈 값·숫자 아님 → " +
+            "5명 이상 → 중복 → 자기 자신 → 없는·비활성 사용자 → 친구 아님. 친구가 아니거나 없는 사용자가 있으면 canBet 을 하나도 내리지 않는다.",
+    )
+    @SecurityRequirement(name = "bearerAuth")
+    fun betEligibility(
+        // 🔴 문자열로 받아 직접 파싱한다 — Long 으로 받으면 "abc"·"1.5" 가 타입 변환 예외(500/400)가 된다.
+        //    파싱 실패는 null 로 넘기고, 검사·문구·순서는 service 가 생성과 같은 함수로 정한다(계약 §1).
+        @RequestParam("betPoint", required = false) betPoint: String?,
+        @RequestParam("userIds", required = false) userIds: List<String>?,
+    ): BetEligibilityResponse {
+        val view = challengeCommandService.betEligibility(
+            me = currentUserId(),
+            betPoint = betPoint?.trim()?.toLongOrNull(),
+            userIds = parseUserIds(userIds),
+        )
+        return BetEligibilityResponse(
+            data = BetEligibilityData(
+                betPoint = view.betPoint,
+                items = view.items.map { BetEligibilityItem(userId = it.userId, canBet = it.canBet) },
             ),
         )
     }
@@ -338,6 +371,16 @@ class ChallengeCommandController(
                 ?: throw UnauthorizedException("인증 정보가 올바르지 않습니다")
             else -> throw UnauthorizedException("인증 정보가 올바르지 않습니다")
         }
+    }
+
+    /**
+     * `userIds=12,15`(쉼표) 와 `userIds=12&userIds=15`(반복) 를 같은 목록으로 편다 — 원소마다 쉼표로 다시 나눈다.
+     * 없음·빈 토큰·숫자 아닌 토큰이 하나라도 있으면 null(→ service 가 `함께할 친구를 골라주세요` 700).
+     */
+    private fun parseUserIds(raw: List<String>?): List<Long>? {
+        val tokens = raw.orEmpty().flatMap { it.split(',') }.map { it.trim() }
+        if (tokens.isEmpty()) return null
+        return tokens.map { it.toLongOrNull() ?: return null }
     }
 
     private fun ReceivedChallengeView.toDto(): ReceivedChallengeItem = ReceivedChallengeItem(
