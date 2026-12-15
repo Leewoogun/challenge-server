@@ -60,7 +60,7 @@ import java.time.LocalDateTime
  * `COMPLETED` 로 가는 유일한 함수라 정산 경로(자정 배치 · 1:1 기권 · 그룹에서 1명 남는 기권)가 자동으로 하나다.
  * 돈이 걸리면서 *"배치 vs 기권/취소"* 경합이 이중 지급·이중 환불 경로가 되므로 [judge]·[expire] 의 첫 조회를
  * **`findByIdForUpdate`** 로 잠근다(계획 D6). 기권은 같은 트랜잭션에서 이미 같은 행을 잠근 채 [judge] 를 부르므로
- * 재진입 잠금은 무해하다. 2차 안전망은 원장 `UNIQUE(challenge_id, user_id, reason)`.
+ * 재진입 잠금은 무해하다. 2차 안전망은 원장 부분 유니크(V19 — RELEASE 1회 · 쌍당 TRANSFER 1행).
  * 그래도 `ApplicationEventPublisher` 는 없다 — 위 "알림을 보내지 않는다" 는 그대로다.
  */
 @Service
@@ -125,7 +125,7 @@ class ChallengeJudgementService(
             completedAt = now,
             participants = challenge.participants.map { p -> outcomeByUser[p.userId]?.let { p.copy(outcome = it) } ?: p },
         )
-        // 🔴 정산(point-bet 계약 §6) — 판정값만 입력으로 받는다. TEXT 면 그대로 돌아온다.
+        // 🔴 정산(point-ledger L4·L5, 계약 §6) — 판정값·기권 여부만 입력으로 받는다. TEXT 면 그대로 돌아온다.
         //    잠금 순서: 챌린지 행(위) → 사용자 행(userId 오름차순) → user_stats(아래).
         challengeRepository.save(pointService.settle(completed, now))
 

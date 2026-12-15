@@ -138,4 +138,7 @@ data class FriendChallengeDto(
     val myResult: Outcome,
     @field:Schema(example = "2", description = "그 판의 서명한 당사자 수. 3 이상이면 카드에 '{n}명 챌린지' 라벨 (group-challenge)")
     val participantCount: Int,
+    @field:Schema(example = "10000", nullable = true, description = "이 판에서 내 장부 변화 합 = 내 BET_TRANSFER 합(JSON number, point-ledger §7-1). +면 받을 돈이 생김. " +
+            "null ⟺ TEXT 또는 아직 종료 전. 종료된 포인트 판은 0 포함 non-null. 서버 확정값")
+    val myNetTransfer: Long?,
 )

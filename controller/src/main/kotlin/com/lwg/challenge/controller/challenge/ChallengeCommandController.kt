@@ -7,10 +7,13 @@ import com.lwg.challenge.controller.challenge.dto.AcceptChallengeResponse
 import com.lwg.challenge.controller.challenge.dto.BetEligibilityData
 import com.lwg.challenge.controller.challenge.dto.BetEligibilityItem
 import com.lwg.challenge.controller.challenge.dto.BetEligibilityResponse
+import com.lwg.challenge.controller.challenge.dto.NonFriendPair
 import com.lwg.challenge.controller.challenge.dto.CancelChallengeData
 import com.lwg.challenge.controller.challenge.dto.ChallengeDetailData
 import com.lwg.challenge.controller.challenge.dto.ChallengeDetailResponse
 import com.lwg.challenge.controller.challenge.dto.ContractDto
+import com.lwg.challenge.controller.challenge.dto.TransferDto
+import com.lwg.challenge.controller.challenge.dto.TransferUserDto
 import com.lwg.challenge.controller.challenge.dto.MemberDto
 import com.lwg.challenge.controller.challenge.dto.ParticipantDto
 import com.lwg.challenge.controller.challenge.dto.PartyVerificationDto
@@ -130,6 +133,12 @@ class ChallengeCommandController(
                     )
                 },
                 contract = view.contract?.let { ContractDto(content = it.content, isFinalized = it.isFinalized) },
+                myTransfers = view.myTransfers.map {
+                    TransferDto(
+                        user = TransferUserDto(userId = it.userId, nickname = it.nickname, profileImageUrl = it.profileImageUrl),
+                        amount = it.amount,
+                    )
+                },
             ),
         )
     }
@@ -141,7 +150,8 @@ class ChallengeCommandController(
             "본인 불가 / 전원 ACCEPTED 친구 / 중복 id 불가. 중복 챌린지 제한은 없다(G12). " +
             "초대받은 사람의 미션은 null 로 생성되고 각자 수락하며 채운다. 거절 규칙은 고정이다(G29 — 항상 남은 사람끼리). " +
             "내기는 betType(TEXT|POINT) + betContent/betPoint 중 하나(키 누락 = null). " +
-            "POINT 면 같은 트랜잭션에서 신청자 잔액을 betPoint 만큼 차감한다 — 잔액 부족은 700 '포인트가 부족해요'(챌린지 미생성, 잔액 불변).",
+            "POINT 면 같은 트랜잭션에서 신청자 잔액을 betPoint 만큼 차감한다 — 잔액 부족은 700 '포인트가 부족해요'(챌린지 미생성, 잔액 불변). " +
+            "POINT + 3명 이상이면 초대자끼리도 서로 친구여야 한다(point-ledger L14) — 아니면 700 '{A}·{B}님은 서로 친구가 아니어서 포인트 내기를 함께할 수 없어요'(초대 순 첫 쌍).",
     )
     @SecurityRequirement(name = "bearerAuth")
     fun create(
@@ -181,7 +191,8 @@ class ChallengeCommandController(
             "items 는 요청 userIds 순서 그대로다. canBet 은 조회 시점 값이고 생성(POST /challenges)이 같은 검사를 다시 한다. " +
             "userIds 는 `userIds=12,15` 와 `userIds=12&userIds=15` 둘 다 받는다. " +
             "에러는 전부 700 이고 생성과 같은 검사·문구·순서다: betPoint 없음·정수 아님·1 미만 → userIds 없음·빈 값·숫자 아님 → " +
-            "5명 이상 → 중복 → 자기 자신 → 없는·비활성 사용자 → 친구 아님. 친구가 아니거나 없는 사용자가 있으면 canBet 을 하나도 내리지 않는다.",
+            "5명 이상 → 중복 → 자기 자신 → 없는·비활성 사용자 → 친구 아님. 친구가 아니거나 없는 사용자가 있으면 canBet 을 하나도 내리지 않는다. " +
+            "nonFriendPairs(point-ledger L14) = userIds 안에서 서로 친구가 아닌 쌍(초대 순, 2명 이상일 때만, 없으면 []).",
     )
     @SecurityRequirement(name = "bearerAuth")
     fun betEligibility(
@@ -199,6 +210,7 @@ class ChallengeCommandController(
             data = BetEligibilityData(
                 betPoint = view.betPoint,
                 items = view.items.map { BetEligibilityItem(userId = it.userId, canBet = it.canBet) },
+                nonFriendPairs = view.nonFriendPairs.map { (a, b) -> NonFriendPair(userIdA = a, userIdB = b) },
             ),
         )
     }

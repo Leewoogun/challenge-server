@@ -186,6 +186,7 @@ class FriendRecordController(
         // 그 친구와의 쌍 결과(G6) — 서비스가 정했다.
         myResult = myResult,
         participantCount = participantCount,
+        myNetTransfer = myNetTransfer,
     )
 
     companion object {

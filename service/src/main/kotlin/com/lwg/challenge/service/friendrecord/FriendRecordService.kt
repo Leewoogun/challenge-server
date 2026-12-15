@@ -15,6 +15,8 @@ import com.lwg.challenge.domain.user.UserRepository
 import com.lwg.challenge.domain.user.UserStatus
 import com.lwg.challenge.domain.verification.VerificationRepository
 import com.lwg.challenge.domain.verification.VerificationStatus
+import com.lwg.challenge.domain.point.PointRepository
+import com.lwg.challenge.service.point.myNetTransfers
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
 import java.time.Clock
@@ -47,6 +49,8 @@ class FriendRecordService(
     /** 쌍 판정(G6)의 입력 — 그 판에서 누가 인증했는가. */
     private val verificationRepository: VerificationRepository,
     private val clock: Clock,
+    /** `myNetTransfer` (point-ledger 계약 §7-1) — 내 BET_TRANSFER 합. */
+    private val pointRepository: PointRepository,
 ) {
 
     @Transactional(readOnly = true)
@@ -76,9 +80,11 @@ class FriendRecordService(
         val hasMore: Boolean = rows.size > size
         val page = rows.take(size)
         val verified = verifiedUsersByChallenge(page)
+        // point-ledger §7-1 — 종료된 포인트 판만 값이 있다(쿼리 1회).
+        val netTransfers = pointRepository.myNetTransfers(me, page)
 
         return FriendChallengePage(
-            challenges = page.map { it.toCompletedView(me, friendId, verified[it.id].orEmpty()) },
+            challenges = page.map { it.toCompletedView(me, friendId, verified[it.id].orEmpty()).copy(myNetTransfer = netTransfers[it.id]) },
             // 🔴 값은 **초과분 1건(= 다음 페이지 첫 항목)의 id** — 이번 페이지 마지막 id 가 아니다.
             //    isPageEnd 는 이 값에서 파생된다([FriendChallengePage.isPageEnd]) — 끝 신호의 출처는 hasMore 하나다.
             nextChallengeId = if (hasMore) {
@@ -241,4 +247,6 @@ data class FriendChallengeView(
     val myResult: Outcome,
     /** 그 판의 서명한 당사자 수. 3 이상이면 카드에 `{n}명 챌린지` 라벨 (design §6.2). */
     val participantCount: Int,
+    /** 이 판에서 내 장부 변화 합 = 내 BET_TRANSFER 합 (point-ledger §7-1). POINT 면 non-null(0 포함), TEXT 면 null. */
+    val myNetTransfer: Long? = null,
 )

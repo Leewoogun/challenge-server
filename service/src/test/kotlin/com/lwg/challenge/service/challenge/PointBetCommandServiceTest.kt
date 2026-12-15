@@ -91,6 +91,19 @@ class PointBetCommandServiceTest {
             )
         }
         listOf(me, minsu, jiyeon, hyunwoo, notFriend).forEach { points.setBalance(it, 1_000_000) }
+        // point-ledger L14 — POINT 3명 이상은 초대자끼리도 친구여야 한다. 이 클래스의 그룹 POINT 시나리오(L14 이전 작성)가
+        //    뜻을 유지하도록 초대자끼리도 서로 친구로 둔다. L14 거부 자체는 BetEligibilityServiceTest·E2E S14 가 본다.
+        val mutual = listOf(minsu, jiyeon, hyunwoo)
+        mutual.forEachIndexed { i, a ->
+            mutual.drop(i + 1).forEachIndexed { j, b ->
+                friendships.put(
+                    Friendship(
+                        id = 500L + i * 10 + j, requesterId = a, receiverId = b, status = FriendshipStatus.ACCEPTED,
+                        createdAt = LocalDateTime.of(2026, 7, 1, 0, 0), acceptedAt = LocalDateTime.of(2026, 7, 1, 0, 0),
+                    ),
+                )
+            }
+        }
     }
 
     private fun createPoint(invitees: List<Long>, betPoint: Long = BET): Challenge =
@@ -339,6 +352,7 @@ class PointBetCommandServiceTest {
             VerificationSubmitTransactionalWorker(challenges, verifications, noPhotos, clock, events),
         ),
         clock = clock,
+        pointRepository = points,
     )
 
     @Test

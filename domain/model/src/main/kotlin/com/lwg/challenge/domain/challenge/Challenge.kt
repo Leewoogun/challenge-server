@@ -34,11 +34,7 @@ data class Challenge(
     val status: ChallengeStatus,
     val createdAt: LocalDateTime,
     val completedAt: LocalDateTime?,
-    /**
-     * 정산 시 소멸한 포인트 (point-bet, 계약 §6). 정산 전·TEXT 는 null.
-     * 정산된 POINT 판은 받는 사람(WIN/DRAW)이 없으면 [pot] 전체, 있으면 0.
-     */
-    val burnedPoint: Long? = null,
+    // 소멸 포인트(burnedPoint)는 없다 — point-ledger L4 로 소멸이 사라져 V19 가 challenges.burned_point 를 지웠다.
 ) {
     init {
         require(participants.size >= 2) { "참가자는 2명 이상이다: ${participants.size} (challengeId=$id)" }
@@ -52,11 +48,10 @@ data class Challenge(
             "같은 사람이 두 번 참가할 수 없다 (challengeId=$id)"
         }
         if (bet is Bet.Text) {
-            require(burnedPoint == null && participants.all { it.payout == null }) {
-                "TEXT 내기에는 정산 값(burnedPoint·payout)이 없다 (challengeId=$id)"
+            require(participants.all { it.payout == null }) {
+                "TEXT 내기에는 정산 값(payout)이 없다 (challengeId=$id)"
             }
         }
-        require(burnedPoint == null || burnedPoint >= 0) { "burnedPoint 는 0 이상: $burnedPoint (challengeId=$id)" }
     }
 
     /**
@@ -111,7 +106,8 @@ data class Participant(
     val outcome: Outcome?,
     val forfeited: Boolean,
     /**
-     * 정산으로 받은 포인트 (point-bet). 정산된 POINT 판의 SIGNED 전원 non-null(0 포함).
+     * 판 종료로 잔액에 돌아온 포인트 (point-ledger 계약 §6) = 내 `BET_RELEASE` + 내 `BET_TRANSFER` 합.
+     * 받는 사람은 자기 몫 + 받은 흐름, 받지 않는 사람은 0. 정산된 POINT 판의 SIGNED 전원 non-null(0 포함).
      * TEXT·정산 전·미서명은 null.
      */
     val payout: Long? = null,

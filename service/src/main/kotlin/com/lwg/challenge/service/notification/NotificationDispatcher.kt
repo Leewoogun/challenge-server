@@ -5,6 +5,7 @@ import com.lwg.challenge.domain.notification.Notification
 import com.lwg.challenge.domain.notification.NotificationMessages
 import com.lwg.challenge.domain.notification.NotificationRepository
 import com.lwg.challenge.domain.notification.NotificationSender
+import com.lwg.challenge.domain.notification.NotificationType
 import com.lwg.challenge.domain.notification.PushMessage
 import com.lwg.challenge.domain.notification.SendResult
 import com.lwg.challenge.domain.user.UserRepository
@@ -95,6 +96,32 @@ class NotificationDispatcher(
         }
     }
 
+    /**
+     * 정산 알림 (point-ledger 계약 §8). 배선·예외 처리는 [onChallengeNotification] 과 **같다**(두 어노테이션 + 본문 catch) —
+     * 근거는 클래스 KDoc. `referenceId` = 상대(행동한 사람) userId.
+     */
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    fun onSettlementNotification(event: SettlementNotificationEvent) {
+        try {
+            val actorNickname = userRepository.findById(event.actorId)?.nickname ?: NotificationMessages.UNKNOWN_NICKNAME
+            deliver(
+                recipientId = event.recipientId,
+                type = event.type,
+                message = NotificationMessages.ofSettlement(event.type, actorNickname, event.amount),
+                referenceId = event.actorId,
+            )
+        } catch (e: Exception) {
+            log.error(
+                "알림 처리 실패 (type={}, actorId={}, recipientId={}) — 요청 자체는 이미 성공했다",
+                event.type,
+                event.actorId,
+                event.recipientId,
+                e,
+            )
+        }
+    }
+
     private fun dispatch(event: ChallengeNotificationEvent) {
         val actorNickname = userRepository.findById(event.actorId)?.nickname
             ?: NotificationMessages.UNKNOWN_NICKNAME
@@ -105,28 +132,32 @@ class NotificationDispatcher(
             log.warn("문구가 정의되지 않은 알림 타입이라 건너뜁니다: {}", event.type)
             return
         }
+        deliver(recipientId = event.recipientId, type = event.type, message = message, referenceId = event.challengeId)
+    }
 
+    /** 저장 → 토큰 확인 → 발송 → 죽은 토큰 정리. 챌린지·정산 알림 공통. */
+    private fun deliver(recipientId: Long, type: NotificationType, message: NotificationMessages.Message, referenceId: Long) {
         // 🔴 저장이 먼저다. 발송이 실패하거나 건너뛰어도 row 는 남아야 한다 (계약 §3) —
         // 알림 목록 화면이 붙었을 때 "그때 알림이 왔었다" 가 보여야 하고, 그 사실은
         // 푸시가 실제로 떴는지와 무관하다.
         notificationRepository.save(
             Notification(
                 id = null,
-                userId = event.recipientId,
-                type = event.type,
+                userId = recipientId,
+                type = type,
                 title = message.title,
                 body = message.body,
-                referenceId = event.challengeId,
+                referenceId = referenceId,
                 isRead = false,
                 createdAt = KstTime.now(),
             ),
         )
 
-        val recipient = userRepository.findById(event.recipientId)
+        val recipient = userRepository.findById(recipientId)
         val token = recipient?.fcmToken
         if (token.isNullOrBlank()) {
             // 알림 권한 거부 · 로그아웃 · 아직 토큰 미등록. 정상 상태다.
-            log.debug("수신자에게 FCM 토큰이 없어 발송을 건너뜁니다: recipientId={}", event.recipientId)
+            log.debug("수신자에게 FCM 토큰이 없어 발송을 건너뜁니다: recipientId={}", recipientId)
             return
         }
 
@@ -135,15 +166,15 @@ class NotificationDispatcher(
             message = PushMessage(
                 title = message.title,
                 body = message.body,
-                type = event.type,
-                referenceId = event.challengeId,
+                type = type,
+                referenceId = referenceId,
             ),
         )
 
         if (result == SendResult.INVALID_TOKEN) {
             // 죽은 토큰을 남겨두면 이 사용자에게 가는 이후 모든 발송이 영구 실패한다 (계약 §3).
-            userRepository.updateFcmToken(event.recipientId, null)
-            log.info("죽은 FCM 토큰을 정리했습니다: recipientId={}", event.recipientId)
+            userRepository.updateFcmToken(recipientId, null)
+            log.info("죽은 FCM 토큰을 정리했습니다: recipientId={}", recipientId)
         }
     }
 }

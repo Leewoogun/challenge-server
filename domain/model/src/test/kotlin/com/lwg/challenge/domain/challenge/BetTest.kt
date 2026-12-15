@@ -24,7 +24,7 @@ class BetTest {
         payout = payout,
     )
 
-    private fun challenge(bet: Bet, participants: List<Participant>, burnedPoint: Long? = null) = Challenge(
+    private fun challenge(bet: Bet, participants: List<Participant>) = Challenge(
         id = 1L,
         participants = participants,
         bet = bet,
@@ -33,7 +33,6 @@ class BetTest {
         status = ChallengeStatus.PENDING,
         createdAt = at,
         completedAt = null,
-        burnedPoint = burnedPoint,
     )
 
     @Test
@@ -55,17 +54,13 @@ class BetTest {
         assertNull(challenge(Bet.Text("커피"), ps).pot)
     }
 
+    // burnedPoint 는 point-ledger L4(소멸 없음)로 모델에서 사라졌다(V19 burned_point 삭제) — 그 단언을 지웠다.
     @Test
-    fun `TEXT 인데 payout 이나 burnedPoint 가 있으면 생성 실패`() {
+    fun `TEXT 인데 payout 이 있으면 생성 실패`() {
         val signed = listOf(
             participant(1L, ParticipantRole.CHALLENGER, signed = true),
             participant(2L, ParticipantRole.OPPONENT, signed = true, payout = 0),
         )
         assertThrows<IllegalArgumentException> { challenge(Bet.Text("커피"), signed) }
-        val plain = listOf(
-            participant(1L, ParticipantRole.CHALLENGER, signed = true),
-            participant(2L, ParticipantRole.OPPONENT, signed = true),
-        )
-        assertThrows<IllegalArgumentException> { challenge(Bet.Text("커피"), plain, burnedPoint = 0) }
     }
 }

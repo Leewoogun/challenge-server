@@ -1,11 +1,18 @@
 package com.lwg.challenge.controller.user
 
 import com.lwg.challenge.controller.common.BaseResponse
+import com.lwg.challenge.controller.ledger.dto.LedgerFriendDto
+import com.lwg.challenge.controller.user.dto.ActivePointChallengeDto
 import com.lwg.challenge.controller.user.dto.FcmTokenRequest
 import com.lwg.challenge.controller.user.dto.UserInfoData
 import com.lwg.challenge.controller.user.dto.UserInfoResponse
+import com.lwg.challenge.controller.user.dto.WithdrawalAmountDto
+import com.lwg.challenge.controller.user.dto.WithdrawalCheckData
+import com.lwg.challenge.controller.user.dto.WithdrawalCheckResponse
 import com.lwg.challenge.domain.common.exception.UnauthorizedException
 import com.lwg.challenge.service.user.UserService
+import com.lwg.challenge.service.user.WithdrawalAmountView
+import com.lwg.challenge.service.user.WithdrawalCheckService
 import com.lwg.challenge.service.user.WithdrawalService
 import io.swagger.v3.oas.annotations.Operation
 import io.swagger.v3.oas.annotations.security.SecurityRequirement
@@ -17,6 +24,7 @@ import org.springframework.web.bind.annotation.GetMapping
 import org.springframework.web.bind.annotation.PutMapping
 import org.springframework.web.bind.annotation.RequestBody
 import org.springframework.web.bind.annotation.RequestMapping
+import org.springframework.web.bind.annotation.RequestParam
 import org.springframework.web.bind.annotation.RestController
 
 /**
@@ -31,6 +39,7 @@ import org.springframework.web.bind.annotation.RestController
 class UserController(
     private val userService: UserService,
     private val withdrawalService: WithdrawalService,
+    private val withdrawalCheckService: WithdrawalCheckService,
 ) {
 
     @GetMapping("/me")
@@ -101,13 +110,48 @@ class UserController(
         summary = "회원탈퇴",
         description = "카카오 연결을 끊고 users 개인정보를 익명화한다(row 는 보존). friendships 는 삭제되고 " +
             "인증 사진 파일과 key 는 지워지지만 챌린지·계약서·결과·전적은 그대로 남는다. " +
-            "멱등하며 응답 body 에 data 가 없다. 카카오 연결 해제 실패 시 code=701.",
+            "멱등하며 응답 body 에 data 가 없다. 카카오 연결 해제 실패 시 code=701. " +
+            "point-ledger §5.2 — 서버가 withdrawal-check 와 같은 검사를 다시 한다(카카오 연결 해제 전): 705 순서 " +
+            "`정산 후 탈퇴할 수 있어요`(줄 돈) → `진행 중인 포인트 내기가 끝난 뒤 탈퇴할 수 있어요`(서명한 대기·진행 포인트 판) → " +
+            "`받을 돈을 포기해야 탈퇴할 수 있어요`(받을 돈 ∧ forfeitReceivables ≠ true). true 면 친구별 FORFEIT 후 탈퇴.",
     )
     @SecurityRequirement(name = "bearerAuth")
-    fun withdraw(): BaseResponse {
-        withdrawalService.withdraw(currentUserId())
+    fun withdraw(
+        @RequestParam(name = "forfeitReceivables", required = false) forfeitReceivables: String?,
+    ): BaseResponse {
+        // "true" 만 포기 — 없음·그 밖의 값은 포기하지 않은 것(받을 돈이 있으면 705). 파싱 실패로 500 이 나지 않게 문자열로 받는다.
+        withdrawalService.withdraw(currentUserId(), forfeitReceivables = forfeitReceivables?.trim().equals("true", ignoreCase = true))
         return BaseResponse()
     }
+
+    /** 탈퇴 전 확인 (point-ledger 계약 §5.1). 앱이 에러 data 를 버리므로 사유·친구별 금액은 이 조회로 준다. */
+    @GetMapping("/me/withdrawal-check")
+    @Operation(
+        summary = "탈퇴 전 확인 (point-ledger §5.1)",
+        description = "blockers(PAYABLE · POINT_GAME_IN_PROGRESS) · 줄 돈 · 서명한 대기·진행 포인트 판 · 받을 돈(포기 확인용). " +
+            "canWithdraw = blockers 빔. DELETE /users/me 가 같은 검사를 다시 한다.",
+    )
+    @SecurityRequirement(name = "bearerAuth")
+    fun withdrawalCheck(): WithdrawalCheckResponse {
+        val v = withdrawalCheckService.check(currentUserId())
+        return WithdrawalCheckResponse(
+            data = WithdrawalCheckData(
+                canWithdraw = v.canWithdraw,
+                blockers = v.blockers,
+                payables = v.payables.map { it.toDto() },
+                activePointChallenges = v.activePointChallenges.map {
+                    ActivePointChallengeDto(challengeId = it.challengeId, title = it.title, status = it.status)
+                },
+                receivables = v.receivables.map { it.toDto() },
+                receivableTotal = v.receivableTotal,
+            ),
+        )
+    }
+
+    private fun WithdrawalAmountView.toDto() = WithdrawalAmountDto(
+        friend = LedgerFriendDto(userId = userId, nickname = nickname, profileImageUrl = profileImageUrl),
+        amount = amount,
+    )
 
     private fun currentUserId(): Long {
         val auth = SecurityContextHolder.getContext().authentication

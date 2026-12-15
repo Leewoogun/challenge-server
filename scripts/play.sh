@@ -177,11 +177,12 @@ cmd_balance() { # balance N [값]
   local n="$1" u; u=$(uid_of "$n")
   if [ $# -ge 2 ]; then
     local v="$2" bet; [[ "$v" =~ ^[0-9]+$ ]] || die "잔액은 0 이상 정수"
-    # 원장 불변식(points = Σ원장)을 지킨다 — 지급 행 금액을 목표 - Σ(챌린지 원장) 로 맞춘다.
-    bet=$(sql "SELECT COALESCE(SUM(amount),0) FROM point_ledger WHERE user_id=$u AND challenge_id IS NOT NULL")
+    # 원장 불변식(points = Σ원장)을 지킨다 — 지급 행 금액을 목표 - Σ(지급 외 원장) 로 맞춘다.
+    # V19 이후 SETTLE·FORFEIT 도 challenge_id 가 NULL 이라 지급 행은 사유로 고른다.
+    bet=$(sql "SELECT COALESCE(SUM(amount),0) FROM point_ledger WHERE user_id=$u AND reason NOT IN ('SIGNUP_GRANT','MIGRATION_GRANT')")
     [ $((v - bet)) -gt 0 ] || die "목표 $v 는 묶인·정산 포인트($bet)를 반영하면 지급액이 0 이하가 된다"
     sql "BEGIN;
-      UPDATE point_ledger SET amount=$((v - bet)) WHERE user_id=$u AND challenge_id IS NULL;
+      UPDATE point_ledger SET amount=$((v - bet)) WHERE user_id=$u AND reason IN ('SIGNUP_GRANT','MIGRATION_GRANT');
       UPDATE users SET points=$v WHERE id=$u AND kakao_id BETWEEN $((KAKAO_BASE+1)) AND $((KAKAO_BASE+3));
       COMMIT;" >/dev/null
   fi
@@ -190,7 +191,7 @@ cmd_balance() { # balance N [값]
 
 cmd_status() { # status ID — DB 읽기 전용 요약
   local id="$1"
-  sql "SELECT '챌린지 '||id||' · '||status||' · '||bet_type||' '||COALESCE(bet_point::text, bet_content)||' · 마감 '||deadline||COALESCE(' · 소멸 '||burned_point,'') FROM challenges WHERE id=$id"
+  sql "SELECT '챌린지 '||id||' · '||status||' · '||bet_type||' '||COALESCE(bet_point::text, bet_content)||' · 마감 '||deadline FROM challenges WHERE id=$id"
   "${PSQL[@]}" -F $'\t' -c "SELECT u.nickname,
       CASE WHEN p.signed_at IS NOT NULL THEN 'SIGNED' WHEN p.rejected THEN 'REJECTED' ELSE 'WAITING' END AS response,
       COALESCE(v.status,'-') AS verify, CASE WHEN p.forfeited THEN 'forfeit' ELSE '' END AS f,
@@ -198,6 +199,32 @@ cmd_status() { # status ID — DB 읽기 전용 요약
     FROM challenge_participants p JOIN users u ON u.id=p.user_id
     LEFT JOIN verifications v ON v.challenge_id=p.challenge_id AND v.user_id=p.user_id
     WHERE p.challenge_id=$id ORDER BY p.id" | awk -F'\t' 'BEGIN{printf "  %-8s %-9s %-9s %-8s %-10s %-8s %s\n","이름","응답","인증","기권","결과","받음","잔액"}{printf "  %-8s %-9s %-9s %-8s %-10s %-8s %s\n",$1,$2,$3,$4,$5,$6,$7}'
+}
+
+# ─── 장부·정산 (point-ledger 계약 §1~§4) ─────────────────────
+
+cmd_ledger() { # ledger N [M] — 테스터N 의 장부 목록, M 이 있으면 테스터M 과의 친구별 장부(첫 페이지)
+  if [ $# -ge 2 ]; then call "$1" GET "/friends/$(uid_of "$2")/ledger" | show
+  else call "$1" GET "/ledger" | show; fi
+}
+
+cmd_settle_sent() { # settle-sent N M — 테스터N(줄 돈 있는 쪽)이 테스터M 에게 "보냈어요"
+  call "$1" POST "/friends/$(uid_of "$2")/settlement/sent" | show
+}
+
+cmd_settle_confirm() { # settle-confirm N M [금액] — 테스터N(받을 돈 있는 쪽)이 테스터M 에게서 "받았어요"
+  local friend; friend=$(uid_of "$2")
+  local amount="${3:-}"
+  if [ -z "$amount" ]; then
+    # 앱과 같이 서버의 confirmAmount 를 그대로 expectedAmount 로 쓴다(L9 를 스크립트가 계산하지 않는다).
+    local r; r=$(call "$1" GET "/friends/$friend/ledger?size=1"); ok_or_die "$r"
+    amount=$(printf '%s' "$r" | jget "['data']['confirmAmount']")
+    [ -n "$amount" ] || die "테스터$1 은 테스터$2 에게서 받을 돈이 없다(confirmAmount null)"
+    info "· confirmAmount=$amount 로 확정"
+  else
+    [[ "$amount" =~ ^[0-9]+$ ]] || die "금액은 0 이상 정수(불일치 705 확인용으로 일부러 다른 값을 넣어도 된다)"
+  fi
+  call "$1" POST "/friends/$friend/settlement/confirm" "{\"expectedAmount\":$amount}" | show
 }
 
 usage() { sed -n '/^## 명령/,/^## /p' "$(dirname "$0")/README.md" 2>/dev/null | sed '$d' || true; exit "${1:-0}"; }
@@ -214,6 +241,9 @@ case "$c" in
   judge) require_phone; cmd_judge "$@" ;;
   balance) [ $# -ge 1 ] || usage 1; cmd_balance "$@" ;;
   status) [ $# -eq 1 ] || usage 1; cmd_status "$1" ;;
+  ledger) [ $# -ge 1 ] && [ $# -le 2 ] || usage 1; cmd_ledger "$@" ;;
+  settle-sent) [ $# -eq 2 ] || usage 1; cmd_settle_sent "$1" "$2" ;;
+  settle-confirm) [ $# -ge 2 ] && [ $# -le 3 ] || usage 1; cmd_settle_confirm "$@" ;;
   -h|--help|help) usage 0 ;;
   *) die "알 수 없는 명령 '$c' — scripts/play.sh help" ;;
 esac

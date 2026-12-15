@@ -85,6 +85,19 @@ class BetEligibilityServiceTest {
             )
         }
         listOf(me, minsu, jiyeon, soyoung, hyunwoo, notFriend, suspended).forEach { points.setBalance(it, M) }
+        // point-ledger L14 — POINT 3명 이상은 초대자끼리도 친구여야 한다. 이 클래스의 그룹 POINT 시나리오(L14 이전 작성)가
+        //    뜻을 유지하도록 초대자끼리도 서로 친구로 둔다. L14 거부 자체는 BetEligibilityServiceTest·E2E S14 가 본다.
+        val mutual = listOf(minsu, jiyeon, soyoung, hyunwoo)
+        mutual.forEachIndexed { i, a ->
+            mutual.drop(i + 1).forEachIndexed { j, b ->
+                friendships.put(
+                    Friendship(
+                        id = 500L + i * 10 + j, requesterId = a, receiverId = b, status = FriendshipStatus.ACCEPTED,
+                        createdAt = LocalDateTime.of(2026, 7, 1, 0, 0), acceptedAt = LocalDateTime.of(2026, 7, 1, 0, 0),
+                    ),
+                )
+            }
+        }
     }
 
     private fun code(block: () -> Unit): Pair<Int, String?> {
@@ -273,6 +286,81 @@ class BetEligibilityServiceTest {
 
         assertTrue(points.balanceReads.isEmpty(), "TEXT 는 잔액 조회 자체가 없다")
         assertTrue(points.calls.isEmpty())
+        assertEquals(1, challenges.all().size)
+    }
+
+    // ─── point-ledger L14 — 초대자끼리 친구 (계약 §7) ─────────────────────
+
+    /** 신청자와만 친구인 두 사람 — 서로 친구가 아니고, 기존 초대자들과도 친구가 아니다. */
+    private val loner1 = 11L
+    private val loner2 = 12L
+
+    private fun seedLoners() {
+        users.put(user(loner1, "외톨"))
+        users.put(user(loner2, "홀로"))
+        listOf(loner1, loner2).forEachIndexed { i, id ->
+            friendships.put(
+                Friendship(
+                    id = 900L + i, requesterId = id, receiverId = me, status = FriendshipStatus.ACCEPTED,
+                    createdAt = LocalDateTime.of(2026, 7, 1, 0, 0), acceptedAt = LocalDateTime.of(2026, 7, 1, 0, 0),
+                ),
+            )
+            points.setBalance(id, M)
+        }
+    }
+
+    @Test
+    fun `L14 조회 - nonFriendPairs 는 요청 userIds 안의 친구 아닌 쌍을 초대 순으로, 신청자 제외`() {
+        seedLoners()
+
+        val view = service.betEligibility(me, BET, listOf(minsu, loner1, jiyeon, loner2))
+
+        // (minsu,loner1) (minsu,loner2) (loner1,jiyeon) (loner1,loner2) (jiyeon,loner2) — minsu·jiyeon 은 서로 친구.
+        assertEquals(
+            listOf(minsu to loner1, minsu to loner2, loner1 to jiyeon, loner1 to loner2, jiyeon to loner2),
+            view.nonFriendPairs,
+        )
+        assertEquals(4, view.items.size, "판정은 그대로 내린다")
+    }
+
+    @Test
+    fun `L14 조회 - 1명이면 계산하지 않고 빈 목록, 모두 친구면 빈 목록`() {
+        seedLoners()
+        assertEquals(emptyList<Pair<Long, Long>>(), service.betEligibility(me, BET, listOf(loner1)).nonFriendPairs)
+        assertEquals(emptyList<Pair<Long, Long>>(), service.betEligibility(me, BET, listOf(minsu, jiyeon, soyoung)).nonFriendPairs)
+    }
+
+    @Test
+    fun `L14 생성 - POINT 3명 이상에 친구 아닌 초대자 쌍이 있으면 첫 쌍 이름으로 700, 아무것도 쓰지 않는다`() {
+        seedLoners()
+
+        assertEquals(
+            snackbar("민수·외톨님은 서로 친구가 아니어서 포인트 내기를 함께할 수 없어요"),
+            code { createPoint(listOf(minsu, jiyeon, loner1, loner2)) },
+        )
+        assertTrue(challenges.all().isEmpty())
+        assertTrue(points.calls.isEmpty(), "신청자 차감 전에 막힌다")
+    }
+
+    @Test
+    fun `L14 생성 - 순서는 친구 아님(신청자와) 다음, 초대자 잔액 앞`() {
+        seedLoners()
+        // 신청자와 친구가 아닌 사람이 섞이면 그 문구가 먼저.
+        assertEquals(snackbar(MSG_NOT_FRIEND), code { createPoint(listOf(loner1, loner2, notFriend)) })
+        // 초대자 잔액 부족과 L14 가 동시에면 L14 가 먼저.
+        points.setBalance(loner1, 0)
+        assertEquals(
+            snackbar("외톨·홀로님은 서로 친구가 아니어서 포인트 내기를 함께할 수 없어요"),
+            code { createPoint(listOf(loner1, loner2)) },
+        )
+    }
+
+    @Test
+    fun `L14 생성 - TEXT 는 초대자끼리 친구가 아니어도 걸린다(G8 그대로)`() {
+        seedLoners()
+
+        service.create(me, listOf(loner1, loner2), "운동", "TEXT", "치킨", null, TODAY, SIG)
+
         assertEquals(1, challenges.all().size)
     }
 

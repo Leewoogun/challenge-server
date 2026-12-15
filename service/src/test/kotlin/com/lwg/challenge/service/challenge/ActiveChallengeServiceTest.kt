@@ -1,5 +1,6 @@
 package com.lwg.challenge.service.challenge
 
+import com.lwg.challenge.service.point.FakePointRepository
 import com.lwg.challenge.domain.challenge.opponentId
 import com.lwg.challenge.core.time.KstTime
 import com.lwg.challenge.domain.challenge.Challenge
@@ -64,6 +65,7 @@ class ActiveChallengeServiceTest {
         verificationRepository = verifications,
         clock = clock,
         completedRetentionDays = retentionDays,
+        pointRepository = FakePointRepository(),
     )
 
     init {
@@ -121,6 +123,7 @@ class ActiveChallengeServiceTest {
             verificationRepository = verifications,
             clock = clock,
             completedRetentionDays = 1L,
+            pointRepository = FakePointRepository(),
         )
 
         shortLived.getActiveChallenges(me)

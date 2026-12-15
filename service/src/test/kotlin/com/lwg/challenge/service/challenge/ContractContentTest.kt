@@ -219,7 +219,7 @@ class ContractContentTest {
     @Test
     fun `정산 문장은 사용자 확정 문장 그대로다`() {
         assertEquals(
-            "판돈은 이기거나 비긴 사람이 나눠 갖고, 그런 사람이 없으면 사라진다. 기권하면 건 포인트를 돌려받지 못한다.",
+            "판돈은 이기거나 비긴 사람이 나눠 갖고, 그런 사람이 없으면 기권하지 않은 사람끼리 돌려받는다. 기권하면 건 포인트를 돌려받지 못한다.",
             ContractContent.SETTLEMENT_POINT,
         )
         assertEquals(ContractContent.SETTLEMENT_POINT, ContractContent.settlementSentenceOf(Bet.Point(1)))
@@ -238,7 +238,7 @@ class ContractContentTest {
             "· 내기: 10,000 포인트\n" +
             "· 마감: 2026년 12월 5일 24:00\n" +
             "\n" +
-            "판돈은 이기거나 비긴 사람이 나눠 갖고, 그런 사람이 없으면 사라진다. 기권하면 건 포인트를 돌려받지 못한다.\n" +
+            "판돈은 이기거나 비긴 사람이 나눠 갖고, 그런 사람이 없으면 기권하지 않은 사람끼리 돌려받는다. 기권하면 건 포인트를 돌려받지 못한다.\n" +
             "서명한 맹세는 무를 수 없다."
         assertEquals(expected, renderBet(Bet.Point(10_000)))
     }
@@ -260,7 +260,7 @@ class ContractContentTest {
             "· 마감: 2026년 12월 5일 24:00\n" +
             "\n" +
             "거절하거나 시작 전까지 응답하지 않은 사람은 빠지고, 남은 사람끼리 맹세를 지킨다.\n" +
-            "판돈은 이기거나 비긴 사람이 나눠 갖고, 그런 사람이 없으면 사라진다. 기권하면 건 포인트를 돌려받지 못한다.\n" +
+            "판돈은 이기거나 비긴 사람이 나눠 갖고, 그런 사람이 없으면 기권하지 않은 사람끼리 돌려받는다. 기권하면 건 포인트를 돌려받지 못한다.\n" +
             "서명한 맹세는 무를 수 없다."
         assertTrue(content.endsWith(tail), content)
     }

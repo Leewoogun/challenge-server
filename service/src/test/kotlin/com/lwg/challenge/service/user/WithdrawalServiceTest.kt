@@ -72,13 +72,18 @@ class WithdrawalServiceTest {
     private val photoStorage = RecordingPhotoStorage()
     private val kakao = RecordingKakaoUnlinkPort()
     private val points = FakePointRepository()
+    /** point-ledger L11~L13 검사 — 장부·묶인 판돈이 없는 시드라 이 클래스의 시나리오는 전부 통과한다. */
+    private val checks = WithdrawalCheckService(points, challenges, users)
 
     private val service = WithdrawalService(
         userRepository = users,
         kakaoUnlinkPort = kakao,
-        worker = WithdrawalTransactionalWorker(users, friendships, verifications, challenges, notifications, PointService(points)),
+        worker = WithdrawalTransactionalWorker(
+            users, friendships, verifications, challenges, notifications, PointService(points), points, checks,
+        ),
         photoStorage = photoStorage,
         clock = Clock.fixed(Instant.parse("2026-08-26T00:00:00Z"), ZoneOffset.UTC),
+        withdrawalCheckService = checks,
     )
 
     private companion object {

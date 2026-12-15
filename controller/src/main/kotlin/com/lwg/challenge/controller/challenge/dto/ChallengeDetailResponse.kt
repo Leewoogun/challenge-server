@@ -64,7 +64,7 @@ data class ChallengeDetailData(
     val ruleSentence: String?,
     @field:Schema(
         nullable = true,
-        example = "판돈은 이기거나 비긴 사람이 나눠 갖고, 그런 사람이 없으면 사라진다. 기권하면 건 포인트를 돌려받지 못한다.",
+        example = "판돈은 이기거나 비긴 사람이 나눠 갖고, 그런 사람이 없으면 기권하지 않은 사람끼리 돌려받는다. 기권하면 건 포인트를 돌려받지 못한다.",
         description = "계약서 본문에 실린 정산 문장(point-bet P15) — 본문(contract.content)과 같은 출처의 같은 문자열. " +
             "betType == POINT ⟺ non-null (TEXT 면 null). 계약서 없는 옛 행이면 null(ruleSentence 와 같은 규칙)",
     )
@@ -79,6 +79,28 @@ data class ChallengeDetailData(
     val participants: List<ParticipantDto>,
     @field:Schema(nullable = true, description = "계약서가 없는 옛 행이면 null")
     val contract: ContractDto?,
+    @field:Schema(
+        description = "이 판에서 나와 돈이 오간 사람과 내 관점 ±(내 BET_TRANSFER 행 그대로, point-ledger §6). 문서 순서(신청자 → 초대 순). " +
+            "포인트 판 종료(COMPLETED) 후에만, 그 외·TEXT 는 빈 배열 [](null 아님). 서버 확정값",
+    )
+    val myTransfers: List<TransferDto>,
+)
+
+@Schema(description = "이 판에서 나와 돈이 오간 한 사람 (point-ledger §6)")
+data class TransferDto(
+    val user: TransferUserDto,
+    @field:Schema(example = "3334", description = "내 관점 ± — 양수 = 받을 돈, 음수 = 줄 돈")
+    val amount: Long,
+)
+
+@Schema(description = "상대 — 계약 §0 friend 객체와 같은 모양")
+data class TransferUserDto(
+    @field:Schema(example = "42")
+    val userId: Long,
+    @field:Schema(example = "민수")
+    val nickname: String,
+    @field:Schema(nullable = true)
+    val profileImageUrl: String?,
 )
 
 @Schema(description = "참가자 한 명")
@@ -115,8 +137,8 @@ data class ParticipantDto(
     @field:Schema(
         example = "15000",
         nullable = true,
-        description = "정산 후 이 참가자가 받은 포인트(JSON number). TEXT · 정산 전 · response != SIGNED 면 null. " +
-            "정산된 판의 SIGNED 참가자는 전원 non-null(받은 게 없으면 0, 전원 소멸 판도 0). " +
+        description = "판 종료로 이 참가자 잔액에 돌아온 포인트(JSON number) = 내 BET_RELEASE + BET_TRANSFER(point-ledger L4·L5). " +
+            "TEXT · 정산 전 · response != SIGNED 면 null. 정산된 판의 SIGNED 참가자는 전원 non-null(받지 않는 사람은 0). " +
             "진행 중 그룹의 기권자도 종료 전까지 null. 서버 확정값 — 앱이 분배를 계산하지 않는다",
     )
     val payout: Long?,

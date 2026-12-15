@@ -53,8 +53,8 @@ object ContractContent {
      */
     const val RULE_CONTINUE = "거절하거나 시작 전까지 응답하지 않은 사람은 빠지고, 남은 사람끼리 맹세를 지킨다."
 
-    /** 정산 문장 (point-bet P15, 계약 §3.3 — 2026-12-10 사용자 확정). `POINT` 에만 들어간다. */
-    const val SETTLEMENT_POINT = "판돈은 이기거나 비긴 사람이 나눠 갖고, 그런 사람이 없으면 사라진다. 기권하면 건 포인트를 돌려받지 못한다."
+    /** 정산 문장 (point-bet P15 → point-ledger L4 개정 — 소멸 없음, design §8). `POINT` 에만 들어간다. 기존 계약서 행은 옮기지 않는다(새 계약서부터). */
+    const val SETTLEMENT_POINT = "판돈은 이기거나 비긴 사람이 나눠 갖고, 그런 사람이 없으면 기권하지 않은 사람끼리 돌려받는다. 기권하면 건 포인트를 돌려받지 못한다."
 
     /**
      * 이 챌린지의 계약서에 들어가는 규칙 문장 — **생성 시 3명 이상**이었을 때만 [RULE_CONTINUE]. 2명은 null(본문 바이트 동일).

@@ -31,4 +31,4 @@ psql -h localhost -U postgres -d challenge -qtA -c "UPDATE challenges SET challe
 echo "  기대: 705 마감이 지나 기권할 수 없어요"
 ./play.sh judge "$ID2"
 ./play.sh status "$ID2"
-echo "  기대: COMPLETED · 둘 다 미인증 → BOTH_LOSE · 소멸 10000"
+echo "  기대: COMPLETED · 둘 다 미인증 → BOTH_LOSE · 소멸 없이 각자 5000 돌려받음(point-ledger L4)"

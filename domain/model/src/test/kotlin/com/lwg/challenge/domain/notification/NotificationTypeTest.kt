@@ -56,12 +56,13 @@ class NotificationTypeTest {
      *
      * ⚠️ 기준 파일은 고정이 아니다. V8 이 어휘를 처음 못박았고,
      * **V12__challenge_forfeit.sql 이 `CHALLENGE_FORFEITED` 를 넣으며 갱신**했고,
-     * **V16__group_challenge.sql 이 `CHALLENGE_STARTED` 를 넣으며 다시 갱신**했다.
+     * **V16__group_challenge.sql 이 `CHALLENGE_STARTED` 를 넣으며 다시 갱신**했고,
+     * **V19__point_ledger.sql 이 `SETTLEMENT_SENT`·`SETTLEMENT_CONFIRMED` 를 넣으며 또 갱신**했다(point-ledger).
      * 다음에 타입을 늘리는 사람은 **그 feature 의 마이그레이션에서 다시 COMMENT 를 쓰고**
      * 이 목록과 아래 파일명을 함께 고쳐라 — 옛 마이그레이션은 절대 수정하지 않는다.
      */
     @Test
-    fun `어휘 전체가 V16 컬럼 주석과 일치한다`() {
+    fun `어휘 전체가 V19 컬럼 주석과 일치한다`() {
         assertEquals(
             listOf(
                 "CHALLENGE_REQUEST",
@@ -74,9 +75,11 @@ class NotificationTypeTest {
                 "RESULT",
                 "TAUNT",
                 "FRIEND_REQUEST",
+                "SETTLEMENT_SENT",
+                "SETTLEMENT_CONFIRMED",
             ),
             NotificationType.entries.map { it.name },
-            "enum 을 바꿨다면 최신 마이그레이션(V16__group_challenge.sql)의 COMMENT 도 같이 고쳐라",
+            "enum 을 바꿨다면 최신 마이그레이션(V19__point_ledger.sql)의 COMMENT 도 같이 고쳐라",
         )
     }
 

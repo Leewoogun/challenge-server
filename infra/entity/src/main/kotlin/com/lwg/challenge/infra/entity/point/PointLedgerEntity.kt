@@ -11,12 +11,14 @@ import jakarta.persistence.Table
 import java.time.LocalDateTime
 
 /**
- * `point_ledger` 테이블 JPA 매핑 (V17, point-bet).
+ * `point_ledger` 테이블 JPA 매핑 (V17 point-bet, V19 point-ledger — `counterparty_user_id`).
  *
  * **append-only** — 갱신 경로가 없으므로 `@PreUpdate` 를 두지 않는다. `created_at` 은 호출부가 넘긴 KST 시각이다.
  * `challenge_id` 는 FK 없이 Long 으로만 든다 — 챌린지 행이 물리 삭제돼도 원장은 남는다(계약 §9).
  *
- * 사유·부호·challengeId 불변식은 DB CHECK 와 도메인 [PointLedgerEntry] init 이 같은 규칙으로 지킨다.
+ * `counterparty_user_id` 도 Long 으로만 든다(연관 매핑 없음) — FK users 는 DB 가 지킨다(탈퇴는 익명화라 행이 남는다).
+ *
+ * 사유·부호·challengeId·상대방 불변식은 DB CHECK 와 도메인 [PointLedgerEntry] init 이 같은 규칙으로 지킨다.
  */
 @Entity
 @Table(name = "point_ledger")
@@ -37,12 +39,16 @@ class PointLedgerEntity(
     @Column(name = "reason", nullable = false, length = 20, updatable = false)
     var reason: String,
 
-    /** BET_LOCK 은 음수, 그 외 양수. */
+    /** BET_LOCK 음수 · BET_TRANSFER/SETTLE/FORFEIT ±(0 금지) · 그 외 양수. */
     @Column(name = "amount", nullable = false, updatable = false)
     var amount: Long,
 
     @Column(name = "created_at", nullable = false, updatable = false)
     var createdAt: LocalDateTime,
+
+    /** 친구 장부의 상대방(V19). BET_TRANSFER·SETTLE·FORFEIT 에만 non-null. */
+    @Column(name = "counterparty_user_id", updatable = false)
+    var counterpartyUserId: Long? = null,
 ) {
     /** 모르는 `reason` 은 CHECK 가 막으므로 던진다. */
     fun toDomain(): PointLedgerEntry = PointLedgerEntry(
@@ -52,6 +58,7 @@ class PointLedgerEntity(
         reason = PointReason.valueOf(reason),
         amount = amount,
         createdAt = createdAt,
+        counterpartyUserId = counterpartyUserId,
     )
 
     companion object {
@@ -62,6 +69,7 @@ class PointLedgerEntity(
             reason = e.reason.name,
             amount = e.amount,
             createdAt = e.createdAt,
+            counterpartyUserId = e.counterpartyUserId,
         )
     }
 }

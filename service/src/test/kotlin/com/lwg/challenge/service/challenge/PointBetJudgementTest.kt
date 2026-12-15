@@ -15,7 +15,6 @@ import com.lwg.challenge.service.point.FakePointRepository
 import com.lwg.challenge.service.point.PointService
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
-import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.time.Clock
@@ -24,7 +23,7 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 
 /**
- * 포인트 배팅 — 정산·만료 환불 (point-bet 계약 §5·§6, 계획 §8-2).
+ * 포인트 배팅 — 정산·만료 환불 (point-bet 계약 §5·§6, 계획 §8-2 · point-ledger L4·L5).
  *
  * 정산 경로 셋(자정 판정 · 1:1 기권 · 그룹에서 1명 남는 기권)이 전부 `judge` 한 곳을 타는지, 재실행이 중복 지급을
  * 만들지 않는지(멱등), 남은 2명+ 그룹 기권은 정산하지 않는지, 만료가 서명자 전원을 환불하는지를 본다.
@@ -94,14 +93,24 @@ class PointBetJudgementTest {
     }
 
     private fun stored() = challenges.findById(ID)!!
-    private fun payouts() = points.findLedgerByChallenge(ID).filter { it.reason == PointReason.BET_PAYOUT }
-    private fun assertInvariant(c: Challenge) =
-        assertEquals(c.pot, c.signed.sumOf { it.payout!! } + c.burnedPoint!!, "Σpayout + burned = pot")
+    /** 이 판의 BET_TRANSFER 중 받는 쪽(+) 행 — `받는 사람 ← 낸 사람 : 금액`. */
+    private fun transfersIn() = points.findLedgerByChallenge(ID)
+        .filter { it.reason == PointReason.BET_TRANSFER && it.amount > 0 }
+        .map { Triple(it.userId, it.counterpartyUserId!!, it.amount) }
+
+    /** 소멸 없음(Σpayout = pot) + 불변식 1(LOCK 가정 + RELEASE = 0, Σ TRANSFER = 0) + payout = 내 RELEASE + TRANSFER. */
+    private fun assertInvariant(c: Challenge) {
+        assertEquals(c.pot, c.signed.sumOf { it.payout!! }, "Σpayout = pot (소멸 없음)")
+        val rows = points.findLedgerByChallenge(ID)
+        assertEquals(c.pot, rows.filter { it.reason == PointReason.BET_RELEASE }.sumOf { it.amount }, "Σ RELEASE = −Σ LOCK")
+        assertEquals(0L, rows.filter { it.reason == PointReason.BET_TRANSFER }.sumOf { it.amount }, "Σ TRANSFER = 0")
+        c.signed.forEach { p -> assertEquals(rows.filter { it.userId == p.userId }.sumOf { it.amount }, p.payout, "payout(${p.userId})") }
+    }
 
     // ─── 정산 (판정 배치) ─────────────────────────────────────────
 
     @Test
-    fun `1대1 판정 - 승자가 판돈 전부, 패자 payout 0, burned 0, BET_PAYOUT 1행`() {
+    fun `1대1 판정 - 승자가 판돈 전부, 패자 payout 0, 진 사람 몫이 BET_TRANSFER 한 쌍으로`() {
         seedOneOnOne()
         seedVerification(A, VerificationStatus.VERIFIED)
 
@@ -109,9 +118,9 @@ class PointBetJudgementTest {
 
         val c = stored()
         assertEquals(listOf(2 * BET, 0L), c.participants.map { it.payout })
-        assertEquals(0L, c.burnedPoint)
-        assertEquals(listOf(A to 2 * BET), payouts().map { it.userId to it.amount })
+        assertEquals(listOf(Triple(A, B, BET)), transfersIn())
         assertEquals(2 * BET, points.balanceOf(A))
+        assertEquals(0L, points.balanceOf(B), "RELEASE +BET 후 TRANSFER −BET")
         assertInvariant(c)
     }
 
@@ -131,15 +140,14 @@ class PointBetJudgementTest {
     }
 
     @Test
-    fun `전원 BOTH_LOSE - 원장 0, payout 전원 0, burned = pot`() {
+    fun `전원 BOTH_LOSE - 소멸 없이 각자 자기 몫 RELEASE, 흐름 0, payout 전원 BET (L4)`() {
         seedOneOnOne()
 
         judgement.judge(ID)
 
         val c = stored()
-        assertTrue(points.ledger.isEmpty())
-        assertEquals(listOf(0L, 0L), c.participants.map { it.payout })
-        assertEquals(2 * BET, c.burnedPoint)
+        assertEquals(listOf(PointReason.BET_RELEASE, PointReason.BET_RELEASE), points.ledger.map { it.reason })
+        assertEquals(listOf(BET, BET), c.participants.map { it.payout })
         assertInvariant(c)
     }
 
@@ -152,11 +160,12 @@ class PointBetJudgementTest {
         judgement.judge(ID)
 
         assertEquals(listOf(BET, BET), stored().participants.map { it.payout })
-        assertEquals(setOf(A, B), payouts().map { it.userId }.toSet())
+        assertTrue(transfersIn().isEmpty(), "받는 사람의 몫은 본인에게 그대로 — 흐름 없음")
+        assertInvariant(stored())
     }
 
     @Test
-    fun `TEXT 판정 - 원장 0, payout·burned null`() {
+    fun `TEXT 판정 - 원장 0, payout null`() {
         seedOneOnOne(bet = Bet.Text("치킨"))
         seedVerification(A, VerificationStatus.VERIFIED)
 
@@ -164,7 +173,6 @@ class PointBetJudgementTest {
 
         assertTrue(points.calls.isEmpty())
         assertTrue(stored().participants.all { it.payout == null })
-        assertNull(stored().burnedPoint)
     }
 
     // ─── 정산 (기권 경로) ─────────────────────────────────────────
@@ -177,10 +185,11 @@ class PointBetJudgementTest {
 
         assertEquals(ChallengeStatus.COMPLETED, stored().status)
         assertEquals(listOf(2 * BET, 0L), stored().participants.map { it.payout })
-        assertEquals(1, payouts().size)
+        assertEquals(listOf(Triple(A, B, BET)), transfersIn())
+        val ledgerBefore = points.ledger.toList()
 
         assertFalse(judgement.judge(ID), "이미 COMPLETED")
-        assertEquals(1, payouts().size)
+        assertEquals(ledgerBefore, points.ledger)
         assertEquals(2 * BET, points.balanceOf(A))
     }
 
@@ -206,7 +215,8 @@ class PointBetJudgementTest {
         val c = stored()
         assertEquals(ChallengeStatus.COMPLETED, c.status)
         assertEquals(listOf(3 * BET, 0L, 0L, null), c.participants.map { it.payout })
-        assertEquals(listOf(A to 3 * BET), payouts().map { it.userId to it.amount })
+        assertEquals(listOf(Triple(A, B, BET), Triple(A, C, BET)), transfersIn())
+        assertTrue(points.findLedgerByUser(D).isEmpty(), "거절자는 원장 0")
         assertInvariant(c)
     }
 
@@ -221,7 +231,7 @@ class PointBetJudgementTest {
         val c = stored()
         // A 미인증·C 인증 → C WIN, A LOSE, B(기권) LOSE.
         assertEquals(listOf(0L, 0L, 3 * BET, null), c.participants.map { it.payout })
-        assertEquals(listOf(C), payouts().map { it.userId })
+        assertEquals(listOf(Triple(C, A, BET), Triple(C, B, BET)), transfersIn())
         assertInvariant(c)
     }
 

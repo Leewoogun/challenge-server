@@ -1,5 +1,6 @@
 package com.lwg.challenge.service.challenge
 
+import com.lwg.challenge.service.point.FakePointRepository
 import com.lwg.challenge.domain.challenge.Bet
 import com.lwg.challenge.domain.challenge.opponentId
 import com.lwg.challenge.domain.challenge.Challenge
@@ -72,6 +73,7 @@ class ChallengeHistoryServiceTest {
         userRepository = users,
         challengeRepository = challenges,
         clock = Clock.fixed(now.atZone(KST).toInstant(), KST),
+        pointRepository = FakePointRepository(),
     )
 
     init {

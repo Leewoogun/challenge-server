@@ -38,7 +38,10 @@ data class PushMessage(
     val title: String,
     val body: String,
     val type: NotificationType,
-    /** 현재 3종은 전부 `challenges.id`. `data.challengeId` 로 실린다. */
+    /**
+     * 챌린지 알림은 `challenges.id`(`data.challengeId`, 태그 `challenge-{id}`), 정산 알림([NotificationType.referencesFriend])은
+     * 상대 userId(`data.friendId`, 태그 `ledger-{id}`, point-ledger 계약 §8). 키·태그 분기는 발송기가 [type] 으로 한다.
+     */
     val referenceId: Long?,
 )
 

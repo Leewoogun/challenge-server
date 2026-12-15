@@ -832,7 +832,7 @@ class ChallengeCommandControllerTest {
     }
 
     @Test
-    fun `betEligibility - 응답 data 키는 betPoint·items, 항목 키는 userId·canBet 뿐 (잔액 숫자 없음)`() {
+    fun `betEligibility - 응답 data 키는 betPoint·items·nonFriendPairs, 항목 키는 userId·canBet 뿐 (잔액 숫자 없음)`() {
         Mockito.`when`(challengeCommandService.betEligibility(meId, 1L, listOf(3L)))
             .thenReturn(eligibility(1L, 3L to true))
 
@@ -841,7 +841,9 @@ class ChallengeCommandControllerTest {
                 .andReturn().response.getContentAsString(Charsets.UTF_8),
         )
         assertEquals(setOf("error", "code", "message", "data"), root.fieldNames().asSequence().toSet())
-        assertEquals(setOf("betPoint", "items"), root.path("data").fieldNames().asSequence().toSet())
+        // point-ledger §7 — nonFriendPairs 키 추가(additive, 없으면 []). 잔액 숫자는 여전히 없다.
+        assertEquals(setOf("betPoint", "items", "nonFriendPairs"), root.path("data").fieldNames().asSequence().toSet())
+        assertTrue(root.path("data").path("nonFriendPairs").isArray && root.path("data").path("nonFriendPairs").isEmpty)
         assertEquals(setOf("userId", "canBet"), root.path("data").path("items").first().fieldNames().asSequence().toSet())
     }
 

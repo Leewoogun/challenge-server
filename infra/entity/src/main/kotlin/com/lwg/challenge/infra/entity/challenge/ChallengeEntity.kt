@@ -32,7 +32,7 @@ import java.time.LocalDateTime
  *
  * 도메인 [Bet] 은 sealed 타입이고 DB 는 `bet_type`·`bet_content`·`bet_point` 세 컬럼이다.
  * "둘 중 하나만 있다" 는 DB `ck_challenges_bet` CHECK 가 지키므로, [toDomain] 은 어긋난 행을 만나면 던진다
-(`role` 과 같은 취급). `burned_point` 는 정산된 POINT 판에만 채워진다.
+(`role` 과 같은 취급). 소멸 포인트 컬럼(`burned_point`, V17)은 point-ledger L4 로 소멸이 사라져 V19 에서 삭제됐다.
  */
 @Entity
 @Table(name = "challenges")
@@ -68,10 +68,6 @@ class ChallengeEntity(
     /** POINT 내기 1인당 금액(≥1). TEXT 면 null (V17). */
     @Column(name = "bet_point")
     var betPoint: Long? = null,
-
-    /** 정산 시 소멸한 포인트. 정산 전·TEXT 는 null (V17). */
-    @Column(name = "burned_point")
-    var burnedPoint: Long? = null,
 ) {
 
     /**
@@ -94,7 +90,6 @@ class ChallengeEntity(
             status = runCatching { ChallengeStatus.valueOf(status) }.getOrDefault(ChallengeStatus.PENDING),
             createdAt = createdAt,
             completedAt = completedAt,
-            burnedPoint = burnedPoint,
         )
     }
 
@@ -127,7 +122,6 @@ class ChallengeEntity(
             completedAt = c.completedAt,
             betType = c.bet.type.name,
             betPoint = (c.bet as? Bet.Point)?.amount,
-            burnedPoint = c.burnedPoint,
         )
     }
 }

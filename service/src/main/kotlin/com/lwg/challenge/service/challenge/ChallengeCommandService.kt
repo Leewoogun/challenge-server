@@ -98,7 +98,7 @@ class ChallengeCommandService(
      *
      * ## 🔴 검사 순서 = 계약 §2 에러 표 순서
      * 초대 목록 → 내기 종류 → 내기 조합 → 미션 길이 → TEXT 내기 길이 → POINT 금액 → 서명 → 날짜 →
-     * 사용자·친구 → 초대자 잔액(N7 §2, POINT 만) → **신청자 잔액(마지막)**. 잔액이 마지막인 이유: 입력·권한 문제로 거부될
+     * 사용자·친구 → 초대자끼리 친구(point-ledger L14, POINT ∧ 3명 이상) → 초대자 잔액(N7 §2, POINT 만) → **신청자 잔액(마지막)**. 잔액이 마지막인 이유: 입력·권한 문제로 거부될
      * 요청이 사용자 행을 잠그지 않게. 초대 목록 모양과 사용자·친구 검사는 [betEligibility] 와 같은 함수다
      * ([requireInviteeShape]·[loadInvitees]) — 조회와 생성이 같은 검사·같은 문구·같은 순서를 쓴다(N7 계약 §1).
      * 잔액 검사와 차감은 한 문장이고(조건부 UPDATE), 실패하면 트랜잭션 롤백으로 챌린지·참가자 행이 사라지며
@@ -142,6 +142,14 @@ class ChallengeCommandService(
         val schedule: ChallengeSchedule = KstDeadlineCalculator.scheduleFor(parseSelectableDate(challengeDate, now))
 
         val users = loadInvitees(me, opponentIds)
+
+        // point-ledger L14 — POINT + 3명 이상이면 초대자끼리도 서로 친구여야 한다. `친구 아님`(신청자와) 다음, 초대자 잔액 앞.
+        //    bet-eligibility 의 nonFriendPairs 와 같은 함수([nonFriendPairs]) — 문구는 초대 순 첫 쌍만.
+        if (bet is Bet.Point) {
+            nonFriendPairs(opponentIds).firstOrNull()?.let { (a, b) ->
+                throw SnackbarException(nonFriendPairMessage(users[a]?.nickname ?: UNKNOWN_NICKNAME, users[b]?.nickname ?: UNKNOWN_NICKNAME))
+            }
+        }
 
         // N7 §2 — 초대자 잔액. 친구 검사 다음, 신청자 차감 앞(동시에 부족하면 초대자 문구). INSERT 전이라 거부되면
         //    챌린지·계약서·알림·원장이 하나도 생기지 않는다. 잠그지 않는다(조회) — 이후 변동은 수락의 705 가 막는다.
@@ -223,6 +231,8 @@ class ChallengeCommandService(
         return BetEligibilityView(
             betPoint = betPoint,
             items = invitees.map { BetEligibilityItemView(userId = it, canBet = affordable.getValue(it)) },
+            // point-ledger L14 — 생성 검사와 같은 함수. 요청 userIds 안의 쌍만(신청자 제외), 2명 이상일 때만 계산.
+            nonFriendPairs = nonFriendPairs(invitees),
         )
     }
 
@@ -588,6 +598,17 @@ class ChallengeCommandService(
         }
     }
 
+    /**
+     * point-ledger L14 — 초대자끼리 서로 친구가 **아닌** 쌍, 초대 순(`(i, j)` i < j 사전순 — A 가 먼저 초대된 쪽).
+     * 초대자가 2명 미만이면 쌍이 없어 쿼리도 없다. [create](POINT 만 막는다)·[betEligibility](텍스트에도 값을 준다) 공통.
+     */
+    private fun nonFriendPairs(invitees: List<Long>): List<Pair<Long, Long>> {
+        if (invitees.size < 2) return emptyList()
+        return invitees.indices.flatMap { i ->
+            (i + 1 until invitees.size).map { j -> invitees[i] to invitees[j] }
+        }.filterNot { (a, b) -> isFriend(a, b) }
+    }
+
     /** `friendships` 에 어느 방향이든 ACCEPTED row 가 있으면 친구. */
     private fun isFriend(me: Long, opponentId: Long): Boolean =
         friendshipRepository.findBetween(me, opponentId)
@@ -706,6 +727,13 @@ class ChallengeCommandService(
          */
         fun inviteePointShortMessage(nicknames: List<String>): String =
             nicknames.joinToString("·") + MSG_INVITEE_POINT_SHORT_SUFFIX
+
+        // ── point-ledger 계약 §7 신규 (L14) ──
+        /** 초대자끼리 친구 아님(생성 700) 문구의 꼬리. 앞에 `지연·소영` 이 붙는다 — [nonFriendPairMessage]. */
+        const val MSG_NON_FRIEND_PAIR_SUFFIX = "님은 서로 친구가 아니어서 포인트 내기를 함께할 수 없어요"
+
+        /** `지연·소영님은 서로 친구가 아니어서 포인트 내기를 함께할 수 없어요` — 초대 순 첫 쌍 하나만(계약 §7). */
+        fun nonFriendPairMessage(first: String, second: String): String = "$first·$second$MSG_NON_FRIEND_PAIR_SUFFIX"
     }
 }
 
@@ -715,6 +743,8 @@ data class BetEligibilityView(
     val betPoint: Long,
     /** 요청 순서 그대로, 같은 개수. */
     val items: List<BetEligibilityItemView>,
+    /** point-ledger L14 — 요청 userIds 안에서 서로 친구가 아닌 쌍, 초대 순(first 가 먼저 초대된 쪽). 없으면 빈 목록. */
+    val nonFriendPairs: List<Pair<Long, Long>> = emptyList(),
 )
 
 /** 초대자 한 명의 판정. `canBet` = 현재 잔액 ≥ betPoint. */

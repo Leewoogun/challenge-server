@@ -10,6 +10,7 @@ import com.lwg.challenge.domain.user.User
 import com.lwg.challenge.domain.user.UserStatus
 import com.lwg.challenge.service.user.MeView
 import com.lwg.challenge.service.user.UserService
+import com.lwg.challenge.service.user.WithdrawalCheckService
 import com.lwg.challenge.service.user.WithdrawalService
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.BeforeEach
@@ -55,6 +56,10 @@ class UserControllerTest {
 
     @MockitoBean
     lateinit var withdrawalService: WithdrawalService
+
+    /** point-ledger §5.1 — withdrawal-check 가 쓰는 빈(이 클래스는 호출하지 않는다). */
+    @MockitoBean
+    lateinit var withdrawalCheckService: WithdrawalCheckService
 
     private val meId = 42L
 

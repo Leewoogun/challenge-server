@@ -2,6 +2,7 @@ package com.lwg.challenge.infra.external.firebase
 
 import com.google.api.client.json.gson.GsonFactory
 import com.google.firebase.messaging.MessagingErrorCode
+import com.lwg.challenge.domain.notification.NotificationType
 import com.lwg.challenge.domain.notification.SendResult
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
@@ -138,5 +139,31 @@ class FcmNotificationSenderTest {
             listOf(true, true),
             listOf(7L, null).map { """"priority":"high"""" in androidJson(it) },
         )
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // 정산 알림 (point-ledger 계약 §8) — data 키 friendId · 태그 ledger-{id}. 챌린지 알림은 그대로.
+    // ---------------------------------------------------------------------------------------
+
+    @Test
+    fun `정산 알림은 data 키가 friendId 이고 태그가 ledger- 접두사다`() {
+        listOf(NotificationType.SETTLEMENT_SENT, NotificationType.SETTLEMENT_CONFIRMED).forEach { type ->
+            assertEquals("friendId", FcmNotificationSender.dataKeyFor(type), "$type")
+            assertEquals("ledger-42", FcmNotificationSender.tagFor(type, 42L), "$type")
+            assertEquals(
+                """{"notification":{"tag":"ledger-42"},"priority":"high"}""",
+                GsonFactory.getDefaultInstance().toString(FcmNotificationSender.androidConfigFor(type, 42L)),
+            )
+        }
+        assertNull(FcmNotificationSender.tagFor(NotificationType.SETTLEMENT_SENT, null))
+    }
+
+    @Test
+    fun `챌린지 알림은 타입별 분기 뒤에도 challengeId 키와 challenge- 태그 그대로다`() {
+        NotificationType.entries.filterNot { it.referencesFriend }.forEach { type ->
+            assertEquals("challengeId", FcmNotificationSender.dataKeyFor(type), "$type")
+            assertEquals("challenge-7", FcmNotificationSender.tagFor(type, 7L), "$type")
+            assertEquals(androidJson(7L), GsonFactory.getDefaultInstance().toString(FcmNotificationSender.androidConfigFor(type, 7L)))
+        }
     }
 }

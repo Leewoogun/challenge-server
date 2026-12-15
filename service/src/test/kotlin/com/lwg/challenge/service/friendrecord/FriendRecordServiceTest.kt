@@ -1,5 +1,6 @@
 package com.lwg.challenge.service.friendrecord
 
+import com.lwg.challenge.service.point.FakePointRepository
 import com.lwg.challenge.domain.challenge.Bet
 import com.lwg.challenge.domain.challenge.Challenge
 import com.lwg.challenge.domain.challenge.oneOnOne
@@ -54,7 +55,7 @@ class FriendRecordServiceTest {
     private val friendships = FakeFriendships()
     private val challenges = FakeFriendChallenges()
     private val verifications = FakeVerifications()
-    private val service = FriendRecordService(users, friendships, challenges, verifications, clock)
+    private val service = FriendRecordService(users, friendships, challenges, verifications, clock, FakePointRepository())
 
     init {
         users.put(user(me, "나"))

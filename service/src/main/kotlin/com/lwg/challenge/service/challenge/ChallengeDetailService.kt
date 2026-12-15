@@ -11,7 +11,9 @@ import com.lwg.challenge.domain.challenge.ParticipantRole
 import com.lwg.challenge.domain.common.exception.OneButtonDialogException
 import com.lwg.challenge.domain.common.exception.SnackbarException
 import com.lwg.challenge.domain.contract.ContractRepository
+import com.lwg.challenge.domain.point.PointRepository
 import com.lwg.challenge.domain.user.UserRepository
+import com.lwg.challenge.service.point.myTransfersOf
 import com.lwg.challenge.service.verification.PartyVerificationView
 import com.lwg.challenge.service.verification.VerificationService
 import org.springframework.stereotype.Service
@@ -41,6 +43,8 @@ class ChallengeDetailService(
     private val userRepository: UserRepository,
     private val verificationService: VerificationService,
     private val clock: Clock,
+    /** `myTransfers` (point-ledger 계약 §6) — 내 BET_TRANSFER 원장 행. */
+    private val pointRepository: PointRepository,
 ) {
 
     @Transactional(readOnly = true)
@@ -89,6 +93,15 @@ class ChallengeDetailService(
                 )
             },
             contract = contract?.let { ContractView(content = it.content, isFinalized = it.isFinalized) },
+            // point-ledger §6 — 종료된 포인트 판만, 문서 순서. 그 외·TEXT 는 빈 배열(null 아님).
+            myTransfers = pointRepository.myTransfersOf(me, challenge).map { (userId, amount) ->
+                TransferView(
+                    userId = userId,
+                    nickname = users[userId]?.nickname ?: UNKNOWN,
+                    profileImageUrl = users[userId]?.profileImageUrl,
+                    amount = amount,
+                )
+            },
         )
     }
 
@@ -117,6 +130,16 @@ data class ChallengeDetailView(
     /** 나 → 신청자 → 초대 순. 거절자 포함 전원. */
     val participants: List<ParticipantView>,
     val contract: ContractView?,
+    /** 이 판에서 나와 돈이 오간 사람과 내 관점 ± (point-ledger 계약 §6). 종료된 포인트 판만, 그 외 빈 목록. */
+    val myTransfers: List<TransferView> = emptyList(),
+)
+
+/** `myTransfers[]` 한 항목 — 상대와 내 관점 금액(+ 받을 돈 / − 줄 돈). */
+data class TransferView(
+    val userId: Long,
+    val nickname: String,
+    val profileImageUrl: String?,
+    val amount: Long,
 )
 
 data class ParticipantView(

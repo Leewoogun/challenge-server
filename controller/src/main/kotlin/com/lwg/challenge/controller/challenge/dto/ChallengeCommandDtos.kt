@@ -368,6 +368,20 @@ data class BetEligibilityData(
 
     @field:Schema(description = "요청의 userIds 순서 그대로, 같은 개수")
     val items: List<BetEligibilityItem>,
+
+    @field:Schema(
+        description = "point-ledger L14 — 요청 userIds 안에서 서로 친구가 아닌 쌍(신청자 제외), 초대 순(userIdA 가 먼저 초대된 쪽). " +
+            "userIds 가 2명 이상일 때만 계산, 없으면 []. TEXT 판에도 같은 값이 나가지만 막는 것은 POINT 생성뿐이다",
+    )
+    val nonFriendPairs: List<NonFriendPair>,
+)
+
+@Schema(description = "서로 친구가 아닌 초대자 한 쌍 (point-ledger §7) — 원소는 배열이 아니라 객체, 두 키 모두 non-null")
+data class NonFriendPair(
+    @field:Schema(example = "43", description = "먼저 초대된 쪽")
+    val userIdA: Long,
+    @field:Schema(example = "44")
+    val userIdB: Long,
 )
 
 @Schema(description = "초대자 한 명의 판정")

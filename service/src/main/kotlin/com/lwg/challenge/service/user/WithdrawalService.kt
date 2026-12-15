@@ -8,6 +8,7 @@ import com.lwg.challenge.domain.common.exception.DialogException
 import com.lwg.challenge.domain.friend.FriendshipRepository
 import com.lwg.challenge.domain.notification.NotificationRepository
 import com.lwg.challenge.domain.photo.PhotoStorage
+import com.lwg.challenge.domain.point.PointRepository
 import com.lwg.challenge.domain.user.UserRepository
 import com.lwg.challenge.domain.user.UserStatus
 import com.lwg.challenge.domain.verification.VerificationRepository
@@ -56,12 +57,21 @@ import java.time.LocalDateTime
  *
  * ```
  * 1. [tx 밖]  user 조회. 없거나 이미 DELETED → 멱등 성공으로 조용히 반환
+ * 1-1.[읽기 tx] 장부 검사(point-ledger L11~L13) — 줄 돈 / 서명한 진행·대기 포인트 판 / 받을 돈 미포기 → 705  ← 🔴 unlink 보다 먼저
  * 2. [tx 밖]  카카오 unlink        ← 🔴 DB 보다 먼저
- * 3. [tx 안]  보낸 PENDING 잠금 조회 → 사진 key 수집 → verifications.photo_url NULL
+ * 3. [tx 안]  보낸 PENDING 잠금 조회 → 장부 상대 사용자 행 잠금(오름차순) → 장부 검사 다시(경합) → 받을 돈 FORFEIT(L12)
+ *             → 사진 key 수집 → verifications.photo_url NULL
  *             → 보낸 PENDING 서명자 환불(point-bet) → 보낸 PENDING 삭제
  *             → notifications 삭제 → friendships 삭제 → users 익명화
  * 4. [커밋 후] 사진 파일 삭제
  * ```
+ *
+ * ### 🔴 왜 장부 검사가 unlink 보다 먼저인가 (point-ledger)
+ *
+ * 검사에 걸릴 탈퇴는 **거부**로 끝나야 한다. unlink 뒤에 거부하면 카카오 연결만 끊긴 계정이 남는다(복구는 되지만 사용자가
+ * 다시 동의해야 한다) — 거부될 요청이 외부 상태를 바꾸면 안 된다. 그래서 1-1 에서 먼저 막는다.
+ * 3 에서 **같은 검사를 다시** 하는 것은 1-1 과 커밋 사이의 경합(그 사이 판 결과로 줄 돈이 생김 등) 대비다 — 거기서 걸리면
+ * unlink 뒤 DB 롤백이 되는데, 아래 "unlink 먼저 → DB 실패" 와 같은 복구 가능한 상태다.
  *
  * ### 왜 unlink 가 DB 보다 먼저인가
  *
@@ -112,6 +122,8 @@ class WithdrawalService(
     private val worker: WithdrawalTransactionalWorker,
     private val photoStorage: PhotoStorage,
     private val clock: Clock,
+    /** 탈퇴 전 장부 검사 (point-ledger L11~L13) — 사전 확인 API 와 같은 함수. */
+    private val withdrawalCheckService: WithdrawalCheckService,
 ) {
 
     private val log = LoggerFactory.getLogger(WithdrawalService::class.java)
@@ -123,9 +135,11 @@ class WithdrawalService(
      * 메서드가 끝날 때까지 미뤄져 4단계(사진 삭제)가 **커밋 전**에 실행된다 — 위 KDoc 이
      * 막으려는 바로 그 상태다.
      *
+     * @param forfeitReceivables 받을 돈을 포기하는가(L12). 받을 돈이 있는데 false 면 705.
      * @throws DialogException 카카오 연결 해제에 실패했을 때 (code=701)
+     * @throws com.lwg.challenge.domain.common.exception.OneButtonDialogException 장부 검사(L11~L13) 거부 (code=705)
      */
-    fun withdraw(me: Long) {
+    fun withdraw(me: Long, forfeitReceivables: Boolean = false) {
         val user = userRepository.findById(me)
         if (user == null) {
             // 토큰은 유효한데 row 가 없다. 이미 정리된 계정이므로 할 일이 없다 —
@@ -137,6 +151,9 @@ class WithdrawalService(
             log.info("탈퇴 요청: 이미 탈퇴한 사용자다. 멱등 성공으로 처리한다. userId={}", me)
             return
         }
+
+        // ── 1-1. 장부 검사 — 반드시 unlink 보다 먼저(거부될 탈퇴가 카카오 연결을 끊으면 안 된다) ──
+        withdrawalCheckService.requireWithdrawable(me, forfeitReceivables)
 
         // ── 2. 카카오 unlink — 반드시 DB 보다 먼저 ──
         // kakaoId 가 null 인 정상 계정은 없지만(탈퇴자만 null), 위에서 DELETED 를 걸렀는데도
@@ -150,7 +167,7 @@ class WithdrawalService(
         }
 
         // ── 3. DB 익명화 (한 트랜잭션) ──
-        val photoKeys = worker.anonymize(me, LocalDateTime.now(clock))
+        val photoKeys = worker.anonymize(me, LocalDateTime.now(clock), forfeitReceivables)
 
         // ── 4. 커밋 후 사진 파일 삭제 ──
         deletePhotosQuietly(me, photoKeys)
@@ -223,8 +240,12 @@ class WithdrawalTransactionalWorker(
     private val verificationRepository: VerificationRepository,
     private val challengeRepository: ChallengeRepository,
     private val notificationRepository: NotificationRepository,
-    /** 보낸 PENDING 삭제 전 서명자 환불 (point-bet 계약 §5·§10 O1). `MANDATORY`. */
+    /** 보낸 PENDING 삭제 전 서명자 환불 (point-bet 계약 §5·§10 O1) · 받을 돈 포기(point-ledger L12). `MANDATORY`. */
     private val pointService: PointService,
+    /** 장부 상대 사용자 행 잠금 + 장부 조회 (point-ledger). */
+    private val pointRepository: PointRepository,
+    /** 트랜잭션 안 재검사 (point-ledger L11~L13 — 사전 검사와 같은 함수). */
+    private val withdrawalCheckService: WithdrawalCheckService,
 ) {
 
     private val log = LoggerFactory.getLogger(WithdrawalTransactionalWorker::class.java)
@@ -251,9 +272,16 @@ class WithdrawalTransactionalWorker(
      * @return 삭제 대상 사진 key. 아직 인증하지 않은(PENDING) row 만 있으면 빈 리스트.
      */
     @Transactional
-    fun anonymize(userId: Long, now: LocalDateTime): List<String> {
+    fun anonymize(userId: Long, now: LocalDateTime, forfeitReceivables: Boolean = false): List<String> {
         // 🔴 트랜잭션 첫 문장 — 잠금 순서 고정.
         val pendingSent = challengeRepository.findPendingSentByForUpdate(userId)
+
+        // point-ledger L11~L13 — 나와 장부 상대의 사용자 행을 오름차순으로 잠그고(챌린지 행 → 사용자 행, D5) 다시 검사한다.
+        // 사전 검사(WithdrawalService 1-1)와 이 사이에 판 결과·정산이 끼었으면 여기서 705 → 롤백.
+        pointRepository.lockUsers(pointRepository.friendBalancesOf(userId).keys + userId)
+        val checked = withdrawalCheckService.requireWithdrawable(userId, forfeitReceivables)
+        // L12 — 받을 돈 포기: 친구별 FORFEIT 두 줄. 줄 돈·진행 판이 없음은 위에서 보장됐다.
+        pointService.forfeitReceivables(userId, checked.receivables.associate { it.userId to it.amount }, now)
 
         val photoKeys = verificationRepository.findAllByUserId(userId)
             .mapNotNull { it.photoUrl }

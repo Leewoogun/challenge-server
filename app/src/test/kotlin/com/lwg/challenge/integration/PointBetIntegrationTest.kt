@@ -8,7 +8,9 @@ import com.lwg.challenge.domain.challenge.Bet
 import com.lwg.challenge.domain.challenge.ChallengeStatus
 import com.lwg.challenge.domain.challenge.oneOnOne
 import com.lwg.challenge.domain.common.ResponseCode
+import com.lwg.challenge.domain.common.exception.OneButtonDialogException
 import com.lwg.challenge.domain.friend.FriendshipStatus
+import com.lwg.challenge.domain.point.PointPolicy
 import com.lwg.challenge.domain.user.UserStatus
 import com.lwg.challenge.infra.entity.auth.UserEntity
 import com.lwg.challenge.infra.entity.friend.FriendshipEntity
@@ -55,7 +57,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /**
- * 포인트 배팅 왕복 — 실제 Postgres + Flyway V1~V18 + Spring 트랜잭션 프록시 (point-bet).
+ * 포인트 배팅 왕복 — 실제 Postgres + Flyway V1~V19 + Spring 트랜잭션 프록시 (point-bet · point-ledger L4·L5).
  *
  * 🔴 서비스 단위 테스트는 fake 저장소라 다음을 증명하지 못한다 — 그래서 여기 있다:
  * - **롤백**: 생성 잔액 부족 시 이미 INSERT 된 챌린지·참가자 행이 사라지는가, 수락 705 에서 서명이 남지 않는가.
@@ -89,10 +91,11 @@ class PointBetIntegrationTest {
     companion object {
         const val SIGNATURE = """{"v":1,"g":1000,"s":[[100,200,110,210]]}"""
         val SIGNATURE_FIELD = "\"" + SIGNATURE.replace("\"", "\\\"") + "\""
-        const val GRANT = 1_000_000L
+        /** 가입 지급(point-ledger L2 — 100,000). [newUser] 가 실제 가입 경로로 준다. */
+        const val GRANT = PointPolicy.SIGNUP_GRANT_AMOUNT
         const val MSG_INSUFFICIENT = "포인트가 부족해요"
         const val MSG_BET_POINT_NOT_INTEGER = "걸 포인트는 정수로 입력해주세요"
-        const val SETTLEMENT = "판돈은 이기거나 비긴 사람이 나눠 갖고, 그런 사람이 없으면 사라진다. 기권하면 건 포인트를 돌려받지 못한다."
+        const val SETTLEMENT = "판돈은 이기거나 비긴 사람이 나눠 갖고, 그런 사람이 없으면 기권하지 않은 사람끼리 돌려받는다. 기권하면 건 포인트를 돌려받지 못한다."
 
         @JvmStatic
         val postgres: PostgreSQLContainer<*> = PostgreSQLContainer("postgres:16-alpine")
@@ -289,10 +292,10 @@ class PointBetIntegrationTest {
 
     @Test
     fun `수락 잔액 부족은 705 이고 서명이 기록되지 않으며 잔액이 그대로다`() {
-        // 도전장을 받은 **뒤** 민수가 다른 판에 700,000 을 걸어 300,000 만 남는다.
+        // 도전장을 받은 **뒤** 민수가 다른 판에 70,000 을 걸어 30,000 만 남는다(가입 지급 100,000 — L2).
         // (notification-landing N7 §2 — 생성 시점에 초대자가 부족하면 생성이 700 으로 막히므로 "생성 뒤 잔액 변동" 경로로 준비)
-        val id = createPoint(me, listOf(minsu), 400_000L)
-        createPoint(minsu, listOf(jiyeon), 700_000L)
+        val id = createPoint(me, listOf(minsu), 40_000L)
+        createPoint(minsu, listOf(jiyeon), 70_000L)
         val minsuLedgerBefore = ledger(minsu)
 
         val raw = rawJson(
@@ -303,7 +306,7 @@ class PointBetIntegrationTest {
 
         assertEquals(ResponseCode.ONE_BUTTON_DIALOG_ERROR, raw.path("code").asInt())
         assertEquals(MSG_INSUFFICIENT, raw.path("message").asText())
-        assertEquals(300_000L, points(minsu))
+        assertEquals(30_000L, points(minsu))
         assertEquals(minsuLedgerBefore, ledger(minsu))
         // 서명 미기록 — 참가자 행이 응답 전 그대로다.
         assertEquals(
@@ -317,7 +320,7 @@ class PointBetIntegrationTest {
         val d = detail(me, id)
         assertEquals("PENDING", d.path("status").asText())
         assertEquals("WAITING", d.path("participants").single { it.path("userId").asLong() == minsu }.path("response").asText())
-        assertEquals(400_000L, d.path("pot").asLong(), "판돈은 그대로 — 실패한 수락은 서명자를 늘리지 않는다")
+        assertEquals(40_000L, d.path("pot").asLong(), "판돈은 그대로 — 실패한 수락은 서명자를 늘리지 않는다")
         assertEquals(0, count("SELECT COUNT(*) FROM verifications WHERE challenge_id = ?", id))
     }
 
@@ -329,8 +332,8 @@ class PointBetIntegrationTest {
      */
     @Test
     fun `같은 사람의 동시 수락 2건이 겹쳐도 잔액은 음수가 되지 않고 한 건만 성공한다`() {
-        val a = createPoint(me, listOf(minsu), 600_000L)
-        val b = createPoint(jiyeon, listOf(minsu), 600_000L)
+        val a = createPoint(me, listOf(minsu), 60_000L)
+        val b = createPoint(jiyeon, listOf(minsu), 60_000L)
         val client = HttpClient.newHttpClient()
         val token = jwtTokenProvider.generateAccessToken(minsu)
         val start = CountDownLatch(1)
@@ -354,7 +357,7 @@ class PointBetIntegrationTest {
         } finally {
             pool.shutdownNow()
         }
-        assertEquals(400_000L, points(minsu))
+        assertEquals(40_000L, points(minsu))
         assertEquals(1, count("SELECT COUNT(*) FROM point_ledger WHERE user_id = ? AND reason = 'BET_LOCK'", minsu))
         assertEquals(1, count("SELECT COUNT(*) FROM challenges WHERE id IN (?, ?) AND status = 'IN_PROGRESS'", a, b))
         assertEquals(1, count("SELECT COUNT(*) FROM challenges WHERE id IN (?, ?) AND status = 'PENDING'", a, b))
@@ -430,36 +433,39 @@ class PointBetIntegrationTest {
         )
     }
 
+    /**
+     * point-ledger L13 개정 — 옛 `환불 5`(탈퇴 트랜잭션이 보낸 포인트 PENDING 의 서명자 전원을 환불 후 삭제하고 받은 PENDING 의
+     * 내 몫은 묶인 채 둔다)는 **도달 불가**가 됐다: 탈퇴자가 서명한 대기·진행 포인트 판이 있으면 탈퇴 자체가 705 다. 탈퇴 트랜잭션도
+     * 같은 검사를 다시 해(경합 대비) 아무것도 쓰지 않고 롤백된다. 보낸 PENDING 환불 코드는 텍스트 판에는 의미가 없어 실제로는
+     * 쓰이지 않는다(🟡 보고) — 이 테스트는 "막힌다 · 아무것도 바뀌지 않는다" 를 고정한다.
+     */
     @Test
-    fun `환불 5 - 탈퇴자가 보낸 PENDING 은 서명자 전원 환불 후 삭제되고 받은 PENDING 의 내 몫은 그대로다`() {
+    fun `환불 5 - L13 서명한 보낸·받은 포인트 PENDING 이 있으면 탈퇴 트랜잭션이 705 로 롤백되고 환불·삭제가 일어나지 않는다`() {
         val sent = createPoint(me, listOf(minsu, jiyeon), 10_000L)
         accept(minsu, sent)
-        // O2 — 탈퇴자가 받아서 서명한 그룹 PENDING 은 손대지 않는다.
         val received = createPoint(jiyeon, listOf(me, minsu), 5_000L)
         accept(me, received)
         assertEquals(GRANT - 15_000L, points(me))
 
-        withdrawalWorker.anonymize(me, KstTime.now())
+        val e = assertThrows<OneButtonDialogException> { withdrawalWorker.anonymize(me, KstTime.now()) }
+        assertEquals("진행 중인 포인트 내기가 끝난 뒤 탈퇴할 수 있어요", e.message)
 
-        assertEquals(0, count("SELECT COUNT(*) FROM challenges WHERE id = ?", sent))
-        assertEquals(GRANT - 5_000L, points(me), "보낸 판은 환불, 받은 판(서명함)은 묶인 채")
-        assertEquals(GRANT, points(minsu))
-        assertEquals(
-            listOf("BET_LOCK|$me|-10000", "BET_LOCK|$minsu|-10000", "BET_REFUND|$me|10000", "BET_REFUND|$minsu|10000"),
-            challengeLedger(sent),
-        )
-        assertEquals("PENDING", jdbcTemplate.queryForObject("SELECT status FROM challenges WHERE id = ?", String::class.java, received))
+        assertEquals(1, count("SELECT COUNT(*) FROM challenges WHERE id = ?", sent), "보낸 PENDING 은 그대로")
+        assertEquals(GRANT - 15_000L, points(me), "환불 없음 — 두 판 모두 묶인 채")
+        assertEquals(GRANT - 10_000L, points(minsu))
+        assertEquals(listOf("BET_LOCK|$me|-10000", "BET_LOCK|$minsu|-10000"), challengeLedger(sent))
         assertEquals(listOf("BET_LOCK|$me|-5000", "BET_LOCK|$jiyeon|-5000"), challengeLedger(received))
+        assertEquals("ACTIVE", jdbcTemplate.queryForObject("SELECT status FROM users WHERE id = ?", String::class.java, me))
     }
 
     // ─── 5. 정산 (계약 §6) ─────────────────────────────────────────
 
     /**
-     * P9 나머지 — pot 30,003 을 받는 사람 2명이 나누면 15,001 + 나머지 1. 나머지는 문서 순서(신청자 → 초대 순) 첫 사람.
-     * 배치 재실행은 `status == IN_PROGRESS` 가드에서 멈춰 원장이 늘지 않는다.
+     * L5 나머지 — 진 사람(지연) 1명의 몫 10,001 을 받는 사람 2명이 나누면 5,000 + 나머지 1. 나머지는 받는 사람 중
+     * 문서 순서(신청자 → 초대 순) 첫 사람. 배치 재실행은 `status == IN_PROGRESS` 가드에서 멈춰 원장이 늘지 않는다.
      */
     @Test
-    fun `judge 는 서명자 전원 payout 을 확정하고 재실행해도 중복 지급이 없으며 Σpayout + burned = pot 이다`() {
+    fun `judge 는 서명자 전원 payout 을 확정하고 재실행해도 중복 정산이 없으며 Σpayout = pot 이다`() {
         val id = createPoint(me, listOf(minsu, jiyeon), 10_001L)
         accept(minsu, id)
         assertEquals("IN_PROGRESS", accept(jiyeon, id).path("status").asText())
@@ -473,13 +479,26 @@ class PointBetIntegrationTest {
 
         val payouts = payoutByUser(id)
         assertEquals(mapOf(me to 15_002L, minsu to 15_001L, jiyeon to 0L), payouts)
-        assertEquals(0L, burned(id))
-        assertEquals(30_003L, payouts.values.sumOf { it ?: 0L } + burned(id), "Σpayout + burned = pot")
+        assertEquals(30_003L, payouts.values.sumOf { it ?: 0L }, "Σpayout = pot (소멸 없음)")
         assertEquals(GRANT - 10_001L + 15_002L, points(me))
         assertEquals(GRANT - 10_001L + 15_001L, points(minsu))
         assertEquals(GRANT - 10_001L, points(jiyeon))
-        // 받은 게 없는 사람은 BET_PAYOUT 원장이 없다(금액 > 0 만).
-        assertEquals(0, count("SELECT COUNT(*) FROM point_ledger WHERE challenge_id = ? AND user_id = ? AND reason = 'BET_PAYOUT'", id, jiyeon))
+        // 원장 — 서명자 전원 RELEASE, 지연 → 나 5,001 / 민수 5,000 (쌍마다 두 줄, 상대방 = 서로).
+        assertEquals(
+            listOf(
+                "BET_LOCK|$me|-10001|-", "BET_LOCK|$minsu|-10001|-", "BET_LOCK|$jiyeon|-10001|-",
+                "BET_RELEASE|$me|10001|-", "BET_RELEASE|$minsu|10001|-", "BET_RELEASE|$jiyeon|10001|-",
+                "BET_TRANSFER|$me|5001|$jiyeon", "BET_TRANSFER|$minsu|5000|$jiyeon",
+                "BET_TRANSFER|$jiyeon|-5001|$me", "BET_TRANSFER|$jiyeon|-5000|$minsu",
+            ).sorted(),
+            challengeLedgerWithCounterparty(id).sorted(),
+        )
+        assertEquals(0, count("SELECT COUNT(*) FROM point_ledger WHERE reason = 'BET_PAYOUT'"), "BET_PAYOUT 은 더 쓰지 않는다")
+        // 뷰(L15) = 원장 합산 — 쌍마다 내 장부 = −상대 장부.
+        assertEquals(5_001L, friendBalance(me, jiyeon))
+        assertEquals(-5_001L, friendBalance(jiyeon, me))
+        assertEquals(-5_000L, friendBalance(jiyeon, minsu))
+        assertEquals(null, friendBalance(me, minsu), "서로 오간 게 없는 쌍은 행이 없다")
 
         // 응답 — 상세 payout / pot, 홈·보관함 myPayout, 친구 전적 3필드.
         val d = detail(me, id)
@@ -499,17 +518,20 @@ class PointBetIntegrationTest {
     }
 
     @Test
-    fun `받는 사람이 없으면 판돈 전체가 burned 로 기록되고 전원 payout 0 이다`() {
+    fun `받는 사람이 없으면 소멸 없이 기권하지 않은 전원이 자기 몫을 돌려받는다 (L4)`() {
         val id = createPoint(me, listOf(minsu), 7_000L)
         accept(minsu, id)
 
         assertTrue(judgementService.judge(id))
 
-        assertEquals(mapOf(me to 0L, minsu to 0L), payoutByUser(id))
-        assertEquals(14_000L, burned(id))
-        assertEquals(0, count("SELECT COUNT(*) FROM point_ledger WHERE challenge_id = ? AND reason = 'BET_PAYOUT'", id))
-        assertEquals(GRANT - 7_000L, points(me))
-        assertEquals(GRANT - 7_000L, points(minsu))
+        assertEquals(mapOf(me to 7_000L, minsu to 7_000L), payoutByUser(id))
+        assertEquals(
+            listOf("BET_LOCK|$me|-7000", "BET_LOCK|$minsu|-7000", "BET_RELEASE|$me|7000", "BET_RELEASE|$minsu|7000"),
+            challengeLedger(id),
+            "흐름 없음 — BET_TRANSFER 0행",
+        )
+        assertEquals(GRANT, points(me))
+        assertEquals(GRANT, points(minsu))
     }
 
     /** 정산 경로 ② 1:1 기권 · ③ 그룹에서 1명 남는 기권 — 둘 다 judge 를 거친다. 진행 중 그룹 기권자는 종료 전 null. */
@@ -523,14 +545,15 @@ class PointBetIntegrationTest {
         val mid = detail(me, id).path("participants").single { it.path("userId").asLong() == minsu }
         assertEquals("LOSE", mid.path("outcome").asText())
         assertTrue(mid.path("payout").isNull, "🔴 진행 중 그룹의 기권자 payout 은 종료 전까지 null(§0.4)")
-        assertEquals(0, count("SELECT COUNT(*) FROM point_ledger WHERE challenge_id = ? AND reason = 'BET_PAYOUT'", id))
+        assertEquals(0, count("SELECT COUNT(*) FROM point_ledger WHERE challenge_id = ? AND reason <> 'BET_LOCK'", id), "종료 전 정산 원장 0")
 
         assertEquals("COMPLETED", forfeit(jiyeon, id).path("status").asText())
         assertEquals(mapOf(me to 3_000L, minsu to 0L, jiyeon to 0L), payoutByUser(id))
-        assertEquals(0L, burned(id))
         assertEquals(GRANT + 2_000L, points(me))
-        assertFalse(judgementService.judge(id), "기권 후 배치가 돌아도 중복 지급 없음")
-        assertEquals(1, count("SELECT COUNT(*) FROM point_ledger WHERE challenge_id = ? AND reason = 'BET_PAYOUT'", id))
+        val settledLedger = challengeLedger(id)
+        assertEquals(4, count("SELECT COUNT(*) FROM point_ledger WHERE challenge_id = ? AND reason = 'BET_TRANSFER'", id), "민수→나, 지연→나 각 두 줄")
+        assertFalse(judgementService.judge(id), "기권 후 배치가 돌아도 중복 정산 없음")
+        assertEquals(settledLedger, challengeLedger(id))
     }
 
     // ─── 6. TEXT 회귀 ──────────────────────────────────────────────
@@ -549,7 +572,6 @@ class PointBetIntegrationTest {
         assertEquals(0, count("SELECT COUNT(*) FROM point_ledger WHERE challenge_id = ?", id))
         listOf(me, minsu).forEach { assertEquals(GRANT, points(it)) }
         assertTrue(jdbcTemplate.queryForList("SELECT payout FROM challenge_participants WHERE challenge_id = ?", id).all { it["payout"] == null })
-        assertEquals(null, jdbcTemplate.queryForObject("SELECT burned_point FROM challenges WHERE id = ?", Long::class.javaObjectType, id))
 
         val d = detail(me, id)
         assertBetFields(d, "TEXT", "치킨 사기", null)
@@ -718,8 +740,19 @@ class PointBetIntegrationTest {
         challengeId,
     ).toMap()
 
-    private fun burned(challengeId: Long): Long =
-        jdbcTemplate.queryForObject("SELECT burned_point FROM challenges WHERE id = ?", Long::class.java, challengeId)!!
+    /** 챌린지 원장 + 상대방 — `reason|userId|amount|counterparty(-)`. */
+    private fun challengeLedgerWithCounterparty(challengeId: Long): List<String> = jdbcTemplate.query(
+        "SELECT reason, user_id, amount, counterparty_user_id FROM point_ledger WHERE challenge_id = ?",
+        { rs, _ -> "${rs.getString(1)}|${rs.getLong(2)}|${rs.getLong(3)}|${rs.getObject(4) ?: "-"}" },
+        challengeId,
+    )
+
+    /** 뷰 `friend_point_balances`(V19) — 행이 없으면 null. */
+    private fun friendBalance(userId: Long, friendId: Long): Long? = jdbcTemplate.query(
+        "SELECT balance FROM friend_point_balances WHERE user_id = ? AND friend_id = ?",
+        { rs, _ -> rs.getLong(1) },
+        userId, friendId,
+    ).singleOrNull()
 
     private fun count(sql: String, vararg args: Any): Int = jdbcTemplate.queryForObject(sql, Int::class.java, *args)!!
 
@@ -739,7 +772,7 @@ class PointBetIntegrationTest {
                 updatedAt = now,
             ),
         ).id!!
-        // 실제 가입과 같은 경로(조건부 UPDATE + 원장 1행)로 1,000,000 을 준다 — points = Σ원장 이 처음부터 성립한다.
+        // 실제 가입과 같은 경로(조건부 UPDATE + 원장 1행)로 100,000 을 준다 — points = Σ원장 이 처음부터 성립한다.
         TransactionTemplate(transactionManager).executeWithoutResult { pointService.grantSignup(id, now) }
         return id
     }

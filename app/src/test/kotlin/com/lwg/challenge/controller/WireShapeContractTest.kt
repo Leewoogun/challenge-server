@@ -14,6 +14,7 @@ import com.lwg.challenge.controller.challenge.dto.ActiveChallengeResponse
 import com.lwg.challenge.controller.challenge.dto.BetEligibilityData
 import com.lwg.challenge.controller.challenge.dto.BetEligibilityItem
 import com.lwg.challenge.controller.challenge.dto.BetEligibilityResponse
+import com.lwg.challenge.controller.challenge.dto.NonFriendPair
 import com.lwg.challenge.controller.challenge.dto.CancelChallengeData
 import com.lwg.challenge.controller.challenge.dto.CancelChallengeResponse
 import com.lwg.challenge.controller.challenge.dto.ChallengeCreateData
@@ -417,6 +418,7 @@ class WireShapeContractTest {
                         betContent = "b",
                         betPoint = null,
                         myPayout = null,
+                        myNetTransfer = null,
                         me = ActiveChallengeMeDto(mission = "m", verificationStatus = VerificationStatus.PENDING),
                         others = listOf(
                             ActiveChallengeOtherDto(
@@ -440,7 +442,7 @@ class WireShapeContractTest {
         assertKeys(
             setOf(
                 "challengeId", "status", "myResult", "deadline", "betType", "betContent", "betPoint", "myPayout",
-                "me", "others",
+                "myNetTransfer", "me", "others",
             ),
             card,
             "ActiveChallengeDto",
@@ -476,6 +478,7 @@ class WireShapeContractTest {
                             betContent = null,
                             betPoint = 10_000L,
                             myPayout = 0L,
+                            myNetTransfer = -10_000L,
                             me = ActiveChallengeMeDto(mission = "m", verificationStatus = VerificationStatus.FAILED),
                             others = listOf(
                                 ActiveChallengeOtherDto(2L, "n", "https://cdn/u/2.jpg", "om", VerificationStatus.FAILED, forfeited = false),
@@ -495,6 +498,9 @@ class WireShapeContractTest {
         assertEquals(10_000L, card.path("betPoint").asLong())
         assertTrue(card.path("myPayout").isIntegralNumber, "정산 후 myPayout 은 0 이어도 number")
         assertEquals(0L, card.path("myPayout").asLong())
+        // point-ledger §7-1 — 종료된 포인트 판의 myNetTransfer 는 JSON number(음수 = 줄 돈 생김).
+        assertTrue(card.path("myNetTransfer").isIntegralNumber)
+        assertEquals(-10_000L, card.path("myNetTransfer").asLong())
     }
 
     /**
@@ -519,6 +525,7 @@ class WireShapeContractTest {
                         betContent = "커피 사기",
                         betPoint = null,
                         myPayout = null,
+                        myNetTransfer = null,
                         myResult = Outcome.BOTH_LOSE,
                     ),
                 ),
@@ -535,7 +542,7 @@ class WireShapeContractTest {
         assertKeys(
             setOf(
                 "challengeId", "challengeDate", "myMission", "others", "betType", "betContent", "betPoint", "myPayout",
-                "myResult",
+                "myNetTransfer", "myResult",
             ),
             card,
             "ChallengeHistoryDto",
@@ -548,6 +555,8 @@ class WireShapeContractTest {
         assertEquals("TEXT", card.path("betType").asText())
         assertTrue(card.has("betPoint") && card.path("betPoint").isNull)
         assertTrue(card.has("myPayout") && card.path("myPayout").isNull)
+        // point-ledger §7-1 — TEXT 면 myNetTransfer 키째 null.
+        assertTrue(card.has("myNetTransfer") && card.path("myNetTransfer").isNull)
     }
 
     /**
@@ -714,8 +723,15 @@ class WireShapeContractTest {
      */
     @Test
     fun `BetEligibilityResponse - betPoint + items 배열, 항목은 userId·canBet 뿐`() {
-        val data = dataOf(BetEligibilityResponse(BetEligibilityData(10_000L, listOf(BetEligibilityItem(12L, true), BetEligibilityItem(15L, false)))))
-        assertEquals(setOf("betPoint", "items"), keysOf(data), "BetEligibilityData 키 집합 고정")
+        val data = dataOf(
+            BetEligibilityResponse(
+                BetEligibilityData(10_000L, listOf(BetEligibilityItem(12L, true), BetEligibilityItem(15L, false)), listOf(NonFriendPair(12L, 15L))),
+            ),
+        )
+        // point-ledger §7 — nonFriendPairs 키 추가(additive). 원소는 배열이 아니라 객체 {userIdA, userIdB}.
+        assertEquals(setOf("betPoint", "items", "nonFriendPairs"), keysOf(data), "BetEligibilityData 키 집합 고정")
+        assertEquals(setOf("userIdA", "userIdB"), keysOf(data.path("nonFriendPairs").first()), "NonFriendPair 는 객체")
+        assertEquals(12L, data.path("nonFriendPairs").first().path("userIdA").asLong())
         assertEquals(setOf("userId", "canBet"), keysOf(data.path("items").first()), "BetEligibilityItem 키 집합 고정 — 잔액 필드 금지")
         assertTrue(data.path("betPoint").isIntegralNumber)
         assertTrue(data.path("items").first().path("canBet").isBoolean, "canBet 은 JSON boolean")
@@ -743,7 +759,7 @@ class WireShapeContractTest {
     /** P15 — POINT 상세의 settlementSentence 는 non-null 문자열이다. */
     @Test
     fun `ChallengeDetailResponse - POINT 판은 settlementSentence 가 문자열로 나간다`() {
-        val sentence = "판돈은 이기거나 비긴 사람이 나눠 갖고, 그런 사람이 없으면 사라진다. 기권하면 건 포인트를 돌려받지 못한다."
+        val sentence = "판돈은 이기거나 비긴 사람이 나눠 갖고, 그런 사람이 없으면 기권하지 않은 사람끼리 돌려받는다. 기권하면 건 포인트를 돌려받지 못한다."
         val data = dataOf(
             ChallengeDetailResponse(
                 detailData().copy(betType = BetType.POINT, betContent = null, betPoint = 10_000L, pot = 20_000L, settlementSentence = sentence),
@@ -966,7 +982,7 @@ class WireShapeContractTest {
         val active = ActiveChallengeDto(
             challengeId = 1L, status = ChallengeStatus.IN_PROGRESS, myResult = null,
             deadline = LocalDateTime.of(2026, 8, 7, 0, 0),
-            betType = BetType.TEXT, betContent = "b", betPoint = null, myPayout = null,
+            betType = BetType.TEXT, betContent = "b", betPoint = null, myPayout = null, myNetTransfer = null,
             me = ActiveChallengeMeDto(mission = "m", verificationStatus = VerificationStatus.PENDING),
             others = emptyList(),
         )
@@ -978,7 +994,7 @@ class WireShapeContractTest {
 
     private val detailKeys = setOf(
         "challengeId", "status", "challengeDate", "deadline", "betType", "betContent", "betPoint", "pot",
-        "ruleSentence", "settlementSentence", "canStartNow", "participants", "contract",
+        "ruleSentence", "settlementSentence", "canStartNow", "participants", "contract", "myTransfers",
     )
 
     private val participantKeys = setOf(
@@ -1091,6 +1107,7 @@ class WireShapeContractTest {
                         betPoint = 1L,
                         myResult = Outcome.BOTH_LOSE,
                         participantCount = 3,
+                        myNetTransfer = 0L,
                     ),
                 ),
                 nextChallengeId = null,
@@ -1106,7 +1123,7 @@ class WireShapeContractTest {
         assertKeys(
             setOf(
                 "challengeId", "challengeDate", "myMission", "friendMission", "betType", "betContent", "betPoint",
-                "myResult", "participantCount",
+                "myResult", "participantCount", "myNetTransfer",
             ),
             card,
             "FriendChallengeDto",
@@ -1132,5 +1149,7 @@ class WireShapeContractTest {
         canStartNow = false,
         participants = listOf(participantDto()),
         contract = ContractDto(content = "본문", isFinalized = true),
+        // point-ledger §6 — TEXT 판은 빈 배열(null 아님).
+        myTransfers = emptyList(),
     )
 }

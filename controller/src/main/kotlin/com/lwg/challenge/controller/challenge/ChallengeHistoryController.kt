@@ -142,6 +142,7 @@ class ChallengeHistoryController(
         betContent = bet.wireContent,
         betPoint = bet.wirePoint,
         myPayout = myPayout,
+        myNetTransfer = myNetTransfer,
         // 내 시점 결과는 서비스가 이미 정했다 — 역할 기준 원본은 이 응답에 없다 (design §7-④).
         myResult = myResult,
     )

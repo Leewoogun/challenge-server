@@ -35,6 +35,13 @@ package com.lwg.challenge.domain.notification
  * | [RESULT] | 양측 | 자정 판정 배치 | 판정 feature 대기 |
  * | [TAUNT] | 상대 | 도발 전송 | 도발 feature 대기 |
  * | [FRIEND_REQUEST] | 수신자 | 친구 요청 | 후속 |
+ * | [SETTLEMENT_SENT] | 받을 사람 | `POST /friends/{id}/settlement/sent` | point-ledger (신규) |
+ * | [SETTLEMENT_CONFIRMED] | 준 사람 | `POST /friends/{id}/settlement/confirm` | point-ledger (신규) |
+ *
+ * ## 🔴 `reference_id` 가 챌린지가 아닌 타입 — [referencesFriend]
+ *
+ * 정산 2종은 `reference_id` = **상대 userId** 다(point-ledger 계약 §8). FCM data 키도 `challengeId` 가 아니라 `friendId`,
+ * 트레이 태그는 `ledger-{id}` 다 — 발송기(`FcmNotificationSender`)가 이 프로퍼티로 분기한다.
  */
 enum class NotificationType {
 
@@ -74,6 +81,26 @@ enum class NotificationType {
     /** 도발 메시지가 도착했다. 도발 feature 에서 발송이 붙는다. */
     TAUNT,
 
-    /** 친구 요청이 도착했다. `reference_id` 가 challenge 가 아닌 유일한 타입이 될 예정이다. */
+    /** 친구 요청이 도착했다. */
     FRIEND_REQUEST,
+
+    /**
+     * 줄 돈이 있는 친구가 "보냈어요" 를 눌렀다 (point-ledger 계약 §3·§8). 수신자 = 받을 사람.
+     * `reference_id` = **보낸 사람 userId** (챌린지 id 가 아니다).
+     */
+    SETTLEMENT_SENT,
+
+    /**
+     * 받을 돈이 있던 친구가 "받았어요" 로 확정했다 (point-ledger 계약 §4·§8). 수신자 = 준 사람.
+     * `reference_id` = **받은 사람 userId** (챌린지 id 가 아니다).
+     */
+    SETTLEMENT_CONFIRMED,
+    ;
+
+    /**
+     * `reference_id` 가 챌린지가 아니라 **친구 userId** 인 타입(정산 알림). 앱은 type 으로 분기해 `/friends/{id}/ledger` 로 간다.
+     * FCM data 키 `friendId`·태그 `ledger-{id}` 의 근거다(계약 §8).
+     */
+    val referencesFriend: Boolean
+        get() = this == SETTLEMENT_SENT || this == SETTLEMENT_CONFIRMED
 }

@@ -7,6 +7,7 @@ import com.google.firebase.messaging.FirebaseMessagingException
 import com.google.firebase.messaging.Message
 import com.google.firebase.messaging.MessagingErrorCode
 import com.lwg.challenge.domain.notification.NotificationSender
+import com.lwg.challenge.domain.notification.NotificationType
 import com.lwg.challenge.domain.notification.PushMessage
 import com.lwg.challenge.domain.notification.SendResult
 import org.slf4j.LoggerFactory
@@ -40,12 +41,13 @@ class FcmNotificationSender(
                     .setBody(message.body)
                     .build(),
             )
-            .setAndroidConfig(androidConfigFor(message.referenceId))
+            .setAndroidConfig(androidConfigFor(message.type, message.referenceId))
             .putData(DATA_KEY_TYPE, message.type.name)
             .apply {
                 // ⚠️ putData 는 null 값을 허용하지 않는다. referenceId 가 없으면 키를 아예 넣지 않는다 —
                 // 빈 문자열을 넣으면 모바일이 "" 를 파싱하려다 실패한다.
-                message.referenceId?.let { putData(DATA_KEY_CHALLENGE_ID, it.toString()) }
+                // 키는 타입별이다 — 챌린지 알림 `challengeId`, 정산 알림 `friendId`(point-ledger 계약 §8, [dataKeyFor]).
+                message.referenceId?.let { putData(dataKeyFor(message.type), it.toString()) }
             }
             .build()
 
@@ -77,8 +79,28 @@ class FcmNotificationSender(
         const val DATA_KEY_TYPE = "type"
         const val DATA_KEY_CHALLENGE_ID = "challengeId"
 
+        /** 정산 알림의 data 키 — 상대 userId (point-ledger 계약 §8). 챌린지 알림의 [DATA_KEY_CHALLENGE_ID] 는 넣지 않는다. */
+        const val DATA_KEY_FRIEND_ID = "friendId"
+
         /** 알림 트레이 묶음 키 접두사. `challenge-{referenceId}`. */
         const val TAG_PREFIX = "challenge-"
+
+        /** 정산 알림 트레이 묶음 키 접두사. `ledger-{friendId}` — 챌린지 알림과 섞이지 않게(계약 §8). */
+        const val LEDGER_TAG_PREFIX = "ledger-"
+
+        /**
+         * 타입별 data 키 — [NotificationType.referencesFriend] 면 [DATA_KEY_FRIEND_ID], 아니면 [DATA_KEY_CHALLENGE_ID].
+         * 🔴 정산 알림에 `challengeId` 를 넣으면 앱이 친구 id 를 챌린지 상세로 연다 — 한 메시지에 두 키를 함께 넣지 않는다.
+         */
+        fun dataKeyFor(type: NotificationType): String =
+            if (type.referencesFriend) DATA_KEY_FRIEND_ID else DATA_KEY_CHALLENGE_ID
+
+        /**
+         * 타입별 tag — 정산 알림은 `ledger-{id}`, 그 밖은 [tagFor] (`challenge-{id}`). [referenceId] null 이면 null(같은 이유).
+         * 챌린지 id 와 친구 id 는 서로 다른 수 공간이라 같은 접두사를 쓰면 무관한 알림이 서로를 덮어쓴다.
+         */
+        fun tagFor(type: NotificationType, referenceId: Long?): String? =
+            if (type.referencesFriend) referenceId?.let { "$LEDGER_TAG_PREFIX$it" } else tagFor(referenceId)
 
         /**
          * 같은 대상에 대한 알림을 트레이에서 **하나로 덮어쓰기** 위한 tag (push-deeplink 판정 3).
@@ -124,11 +146,17 @@ class FcmNotificationSender(
          * 자정 배치가 전 사용자 기기를 한꺼번에 Doze 에서 깨우는 것은 위에서 말한 남용 패턴 그 자체다.
          * 지금 타입별 분기를 미리 만들지는 않는다 — 해당 타입이 없어 근거를 정할 수 없다.
          */
-        fun androidConfigFor(referenceId: Long?): AndroidConfig =
+        fun androidConfigFor(referenceId: Long?): AndroidConfig = androidConfigWithTag(tagFor(referenceId))
+
+        /** 타입별 tag([tagFor] type 판)를 쓰는 [androidConfigFor]. 발송은 이쪽을 쓴다. */
+        fun androidConfigFor(type: NotificationType, referenceId: Long?): AndroidConfig =
+            androidConfigWithTag(tagFor(type, referenceId))
+
+        private fun androidConfigWithTag(tag: String?): AndroidConfig =
             AndroidConfig.builder()
                 .setPriority(AndroidConfig.Priority.HIGH)
                 .apply {
-                    tagFor(referenceId)?.let {
+                    tag?.let {
                         setNotification(AndroidNotification.builder().setTag(it).build())
                     }
                 }

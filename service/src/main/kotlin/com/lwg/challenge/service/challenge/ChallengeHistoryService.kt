@@ -7,6 +7,8 @@ import com.lwg.challenge.domain.challenge.ParticipantResponse
 import com.lwg.challenge.domain.challenge.Outcome
 import com.lwg.challenge.domain.common.exception.SnackbarException
 import com.lwg.challenge.domain.user.UserRepository
+import com.lwg.challenge.domain.point.PointRepository
+import com.lwg.challenge.service.point.myNetTransfers
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
 import java.time.Clock
@@ -75,6 +77,8 @@ class ChallengeHistoryService(
     private val userRepository: UserRepository,
     private val challengeRepository: ChallengeRepository,
     private val clock: Clock,
+    /** `myNetTransfer` (point-ledger 계약 §7-1) — 내 BET_TRANSFER 합. */
+    private val pointRepository: PointRepository,
 ) {
 
     /**
@@ -123,6 +127,8 @@ class ChallengeHistoryService(
         if (challenges.isEmpty()) return emptyList()
 
         val usersById = userRepository.findAllByIds(challenges.flatMap { c -> c.signed.map { it.userId } }.toSet())
+        // point-ledger §7-1 — COMPLETED 만 조회하므로 포인트 판이면 non-null(0 포함), TEXT 면 null.
+        val netTransfers: Map<Long, Long> = pointRepository.myNetTransfers(userId, challenges)
 
         return challenges.map { c ->
             val challengeId: Long = c.id ?: error("영속화된 challenge 의 id 는 null 일 수 없습니다")
@@ -144,6 +150,7 @@ class ChallengeHistoryService(
                 bet = c.bet,
                 // 서버가 확정한 내 지급액 그대로(계약 §0.3). COMPLETED 라 POINT 면 non-null, TEXT 면 null.
                 myPayout = me.payout,
+                myNetTransfer = netTransfers[challengeId],
                 // COMPLETED 만 조회하므로 판정이 끝나 있다 — null 이면 데이터가 깨진 것이다.
                 // 🔴 판정 배치가 저장한 내 outcome 을 그대로 낸다 — 규칙을 여기서 다시 쓰지 않는다.
                 myResult = me.outcome
@@ -294,6 +301,8 @@ data class ChallengeHistoryView(
      * 값은 판정 배치가 저장한 내 참가자 `outcome` 이다 — 이 카드의 나머지 필드([myMission] 등)와 "내 시점" 축을 맞춘다.
      */
     val myResult: Outcome,
+    /** 이 판에서 내 장부 변화 합 = 내 BET_TRANSFER 합 (point-ledger §7-1). POINT 면 non-null(0 포함), TEXT 면 null. */
+    val myNetTransfer: Long? = null,
 )
 
 /** 보관함 카드의 다른 당사자 한 명. 탈퇴자는 `"탈퇴한 사용자"`(익명화된 값 그대로), row 자체가 없으면 `"(알 수 없음)"`. */

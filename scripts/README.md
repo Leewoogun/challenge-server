@@ -38,6 +38,10 @@ play.sh verify N ID [사진.jpg]                     인증 제출(없으면 기
 play.sh judge [ID]                                지금 판정 — ID 가 있으면 그 챌린지 마감을 오늘 00:00 으로 당긴 뒤 배치 실행
 play.sh balance N [값]                            잔액 조회/설정(로컬 DB, 원장 불변식 유지)
 play.sh status ID                                 참가자별 응답·인증·결과·받은 포인트·잔액 (DB 읽기)
+play.sh ledger N [M]                              테스터N 의 장부 목록(GET /ledger), M 을 주면 테스터M 과의 친구별 장부
+play.sh settle-sent N M                           테스터N(줄 돈 있는 쪽)이 테스터M 에게 "보냈어요" — M 에게 SETTLEMENT_SENT 알림
+play.sh settle-confirm N M [금액]                  테스터N(받을 돈 있는 쪽)이 테스터M 에게서 "받았어요" — 금액을 빼면 서버 confirmAmount 그대로,
+                                                  일부러 다른 금액을 주면 705 `금액이 바뀌었어요…` 확인
 ```
 테스터 번호는 전부 1~3 으로 쓴다(`--to 1` = 테스터1). 휴대폰 계정의 userId 는 DB 에서 읽는다.
 
@@ -47,7 +51,8 @@ play.sh status ID                                 참가자별 응답·인증·�
 |---|---|---|
 | `scenario-point-short.sh [SENDER=2] [TARGET=1]` | POINT 10,000 신청 → 받는 사람 잔액 5,000 → 수락 705 / 맹세 화면 부족 안내 → 취소 환불 | TARGET 이 휴대폰이면 맹세 화면 확인 |
 | `scenario-group-reject.sh` | 3인 그룹 → 테스터3 거절(판 유지, G29) → 테스터1 수락으로 시작 → 테스터2 만 인증 → 판정 → 테스터2 가 20,000 | 테스터1 이 휴대폰이면 수락을 휴대폰에서 |
-| `scenario-forfeit-settle.sh` | 1:1 기권 즉시 정산 / 마감 뒤 기권 705 → 판정 BOTH_LOSE 소멸 | 안 씀(테스터2·3) |
+| (수동) 정산 | `judge` 로 판을 끝낸 뒤 `ledger 2` → `settle-sent 2 1`(휴대폰 테스터1 에게 알림) → 휴대폰에서 받았어요, 또는 `settle-confirm 3 2` | 받을 쪽이 휴대폰이면 받았어요를 휴대폰에서 |
+| `scenario-forfeit-settle.sh` | 1:1 기권 즉시 정산 / 마감 뒤 기권 705 → 판정 BOTH_LOSE 각자 돌려받음(L4) | 안 씀(테스터2·3) |
 
 ## 🔒 안전장치
 

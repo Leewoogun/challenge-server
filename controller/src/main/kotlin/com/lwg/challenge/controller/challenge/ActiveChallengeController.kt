@@ -72,6 +72,7 @@ class ActiveChallengeController(
         betPoint = bet.wirePoint,
         // TEXT · 정산 전 null 은 서비스가 확정했다(§0.4).
         myPayout = myPayout,
+        myNetTransfer = myNetTransfer,
         me = ActiveChallengeMeDto(
             mission = myMission,
             verificationStatus = myVerificationStatus,

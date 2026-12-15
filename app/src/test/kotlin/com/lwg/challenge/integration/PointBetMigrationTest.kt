@@ -20,6 +20,9 @@ import java.sql.DriverManager
  *
  * [ChallengeParticipantsMigrationTest] 와 같은 방식 — Spring 없이 Flyway API 로 V16 까지 올리고, 실데이터 모양의 행을 넣은 뒤
  * V17 을 적용해 한 칸씩 대조한다. 검증 대상은 SQL 파일 자체다.
+ *
+ * V19(point-ledger)가 지급액(100,000)·burned_point·CHECK·유니크를 바꾸므로 여기서는 **V17 까지만** 올린다 —
+ * 이 클래스는 V17 파일의 검증이다. V19 이후 모양은 [PointLedgerMigrationTest].
  */
 @EnabledIf(
     value = "com.lwg.challenge.integration.PointBetMigrationTest#isDockerAvailable",
@@ -166,7 +169,7 @@ class PointBetMigrationTest {
         val url = freshDatabase(name)
         flyway(url, target = "16").migrate()
         connect(url).use { seed(it) }
-        flyway(url, target = null).migrate()
+        flyway(url, target = "17").migrate()
         connect(url).use { c ->
             assertTrue(columnExists(c, "users", "points"))
             assertTrue(tableExists(c, "point_ledger"))

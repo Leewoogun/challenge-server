@@ -6,9 +6,11 @@ import com.lwg.challenge.domain.challenge.ChallengeRepository
 import com.lwg.challenge.domain.challenge.ChallengeStatus
 import com.lwg.challenge.domain.challenge.ParticipantResponse
 import com.lwg.challenge.domain.challenge.Outcome
+import com.lwg.challenge.domain.point.PointRepository
 import com.lwg.challenge.domain.user.UserRepository
 import com.lwg.challenge.domain.verification.VerificationRepository
 import com.lwg.challenge.domain.verification.VerificationStatus
+import com.lwg.challenge.service.point.myNetTransfers
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
@@ -51,6 +53,8 @@ class ActiveChallengeService(
      * 주석에 있다 — 여기서 되풀이하지 않는다. 코드가 아는 것은 *"이만큼 이전은 안 보여준다"* 뿐이다.
      */
     @Value("\${challenge.result.completed-retention-days}") private val completedRetentionDays: Long,
+    /** `myNetTransfer` (point-ledger 계약 §7-1) — 내 BET_TRANSFER 합. */
+    private val pointRepository: PointRepository,
 ) {
 
     @Transactional(readOnly = true)
@@ -73,6 +77,9 @@ class ActiveChallengeService(
         val verificationStatusByKey: Map<Pair<Long, Long>, VerificationStatus> =
             verificationRepository.findAllByChallengeIds(challengeIds)
                 .associate { v -> (v.challengeId to v.userId) to v.status }
+
+        // point-ledger §7-1 — 종료된 포인트 판만 값이 있다(쿼리 1회).
+        val netTransfers: Map<Long, Long> = pointRepository.myNetTransfers(userId, challenges)
 
         return challenges.map { c ->
             val challengeId: Long = c.id ?: error("영속화된 challenge 의 id 는 null 일 수 없습니다")
@@ -101,6 +108,7 @@ class ActiveChallengeService(
                 bet = c.bet,
                 // 서버가 확정한 내 지급액 그대로(계약 §0.3) — TEXT · 정산 전(IN_PROGRESS) null.
                 myPayout = me.payout,
+                myNetTransfer = netTransfers[challengeId],
             )
         }
     }
@@ -130,6 +138,8 @@ data class ActiveChallengeView(
     val bet: Bet,
     /** 내가 정산으로 받은 포인트 (계약 §0.4). TEXT · 정산 전 null, 정산 후 non-null(0 포함). */
     val myPayout: Long?,
+    /** 이 판에서 내 장부 변화 합 = 내 BET_TRANSFER 합 (point-ledger §7-1). null ⟺ TEXT 또는 종료 전. */
+    val myNetTransfer: Long? = null,
 )
 
 data class ActiveOtherView(

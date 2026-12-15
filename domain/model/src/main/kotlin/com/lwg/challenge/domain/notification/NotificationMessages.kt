@@ -179,11 +179,39 @@ object NotificationMessages {
         // 각 feature 가 붙을 때 문구를 여기에 추가하면 배관은 그대로 재사용된다.
         // 2명 챌린지에는 "지금 시작" 이 없다 — 이 타입은 항상 [GroupNotice] 와 함께 온다.
         NotificationType.CHALLENGE_STARTED,
+        // 정산 2종은 금액이 문구에 들어가 [ofSettlement] 로만 만든다 — 이 함수로는 null(발송 안 함).
+        NotificationType.SETTLEMENT_SENT,
+        NotificationType.SETTLEMENT_CONFIRMED,
         NotificationType.REMIND,
         NotificationType.RESULT,
         NotificationType.TAUNT,
         NotificationType.FRIEND_REQUEST,
         -> null
+    }
+
+    /**
+     * 정산 알림 문구 (point-ledger 계약 §8). 🟡 **초안값 (2026-12-14 추가)** — 본문은 계약 §8 초안 그대로, 제목은 backend 초안.
+     *
+     * 1:1 문구 함수([ofPair])와 나눈 이유: 금액이 문구에 들어간다. 🔴 그룹 문구([ofGroup])는 사용자 확인 대기라 건드리지 않는다.
+     * 금액 표기는 장부 단위 **원**(`30,000원`, design 표기 규칙).
+     *
+     * @param actorNickname 보낸 사람(SENT) / 받은 사람(CONFIRMED)의 닉네임
+     * @param amount 보냈어요 금액 / 확정 금액(1 이상)
+     * @throws IllegalArgumentException 정산 타입이 아니면 — 호출부 버그
+     */
+    fun ofSettlement(type: NotificationType, actorNickname: String, amount: Long): Message {
+        val won = String.format(java.util.Locale.ROOT, "%,d원", amount)
+        return when (type) {
+            NotificationType.SETTLEMENT_SENT -> Message(
+                title = "정산 확인",
+                body = "${actorNickname}님이 ${won}을 보냈대요. 확인해 주세요",
+            )
+            NotificationType.SETTLEMENT_CONFIRMED -> Message(
+                title = "정산 완료",
+                body = "${actorNickname}님이 ${won}을 받았어요",
+            )
+            else -> throw IllegalArgumentException("정산 알림 타입이 아니다: $type")
+        }
     }
 
     /** 닉네임 조회에 실패했을 때 쓰는 대체 문자열. `ChallengeCommandService` 와 같은 값이다. */

@@ -239,10 +239,10 @@ class AuthKakaoIntegrationTest {
         assertEquals(PhoneHasher.hashPhone("+82 10-1234-5678"), saved.phoneNumber)
         assertTrue(saved.phoneVerified)
 
-        // point-bet P1 — 가입 트랜잭션에서 1,000,000 + 원장 SIGNUP_GRANT 1행 (challenge_id NULL).
-        assertEquals(1_000_000L, pointsOf(saved.id!!))
+        // point-ledger L2(point-bet P1 개정) — 가입 트랜잭션에서 100,000 + 원장 SIGNUP_GRANT 1행 (challenge_id NULL).
+        assertEquals(100_000L, pointsOf(saved.id!!))
         assertEquals(
-            listOf("SIGNUP_GRANT|null|1000000"),
+            listOf("SIGNUP_GRANT|null|100000"),
             ledgerOf(saved.id!!),
         )
     }
@@ -282,8 +282,8 @@ class AuthKakaoIntegrationTest {
         val afterSecond = userRepository.findByKakaoId(1000002L)!!
         assertEquals(firstUserId, afterSecond.id)
         // point-bet — 재로그인은 지급하지 않는다(신규 가입 분기에서만). 로그인 MERGE 가 points 를 덮지도 않는다.
-        assertEquals(1_000_000L, pointsOf(firstUserId!!))
-        assertEquals(listOf("SIGNUP_GRANT|null|1000000"), ledgerOf(firstUserId))
+        assertEquals(100_000L, pointsOf(firstUserId!!))
+        assertEquals(listOf("SIGNUP_GRANT|null|100000"), ledgerOf(firstUserId))
         assertEquals("변경된닉네임", afterSecond.nickname)
         assertEquals("https://example.com/new.png", afterSecond.profileImageUrl)
     }
